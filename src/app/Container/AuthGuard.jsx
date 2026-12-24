@@ -1,8 +1,8 @@
 
-import React, { useEffect, useState } from "react";
-import { View, ActivityIndicator, StyleSheet } from "react-native";
-import { onAuthStateChanged } from "firebase/auth";
 import { useRouter } from "expo-router";
+import { onAuthStateChanged } from "firebase/auth";
+import { useEffect, useState } from "react";
+import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { auth } from "../context/firebase";
 
 const AuthGuard = ({ children }) => {
@@ -15,6 +15,7 @@ const AuthGuard = ({ children }) => {
         const unsubscribe = onAuthStateChanged(auth, (user) => {
             if (user) {
                 setIsAuthenticated(true);
+                console.log(user);
             } else {
                 setIsAuthenticated(false);
                 router.replace("/Container/Login");

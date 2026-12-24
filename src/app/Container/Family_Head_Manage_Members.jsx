@@ -1,88 +1,426 @@
-
-import React, { useState } from "react";
+import { Feather, Ionicons } from "@expo/vector-icons";
+import * as Clipboard from "expo-clipboard";
+import { useRouter } from "expo-router";
+import { onAuthStateChanged } from "firebase/auth";
 import {
-    View,
-    Text,
-    StyleSheet,
+    collection,
+    collectionGroup,
+    doc,
+    getDoc,
+    getDocs,
+    increment,
+    query,
+    runTransaction,
+    serverTimestamp,
+    updateDoc,
+    where,
+} from "firebase/firestore";
+import { useCallback, useEffect, useState } from "react";
+import {
+    ActivityIndicator,
+    Modal,
+    Platform,
+    Pressable,
     ScrollView,
+    StatusBar,
+    StyleSheet,
+    Text,
     TextInput,
     TouchableOpacity,
-    Modal,
-    useWindowDimensions,
-    StatusBar,
+    View,
+    useWindowDimensions
 } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { auth, db } from "../context/firebase";
 
-const COLORS = {
-    cream: "#EFE8DD",
-    teal: "#76ABAE",
-    dark: "#303841",
-    coral: "#D98268",
-    white: "#FFFFFF",
-    muted: "#747B80",
-    border: "#D8D0C4",
-    lightTeal: "#E5F0EF",
-    lightCoral: "#F9EAE5",
-    background: "#F8F6F2",
-    green: "#39856F",
-    lightGreen: "#E6F2ED",
+const PALETTE = {
+    accent: "#FF5722", // Primary CTA, Head badge, active accents
+    dark: "#303841", // Header bars, primary ink, structural chrome
+    teal: "#76ABAE", // Geo-map accents, email/metadata, secondary pills
+    canvas: "#EFE8DD", // Warm parchment canvas & surfaces
+    // Alpha tints derived from the 4 hex codes
+    surface: "#F7F3EC",
+    accentTint: "rgba(255, 87, 34, 0.12)",
+    tealTint: "rgba(118, 171, 174, 0.16)",
+    darkTint: "rgba(48, 56, 65, 0.08)",
+    border: "rgba(48, 56, 65, 0.15)",
+    tealBorder: "rgba(118, 171, 174, 0.48)",
+    mutedInk: "rgba(48, 56, 65, 0.68)",
+    overlay: "rgba(48, 56, 65, 0.56)",
 };
 
-const initialMembers = [
-    {
-        id: "1",
-        name: "Rahul Sharma",
-        email: "rahul@example.com",
-        role: "Group Head",
-    },
-    {
-        id: "2",
-        name: "Priya Sharma",
-        email: "priya@example.com",
-        role: "Member",
-    },
-    {
-        id: "3",
-        name: "Amit Sharma",
-        email: "amit@example.com",
-        role: "Member",
-    },
-    {
-        id: "4",
-        name: "Neha Sharma",
-        email: "neha@example.com",
-        role: "Member",
-    },
-];
+const ROLE_OPTIONS = ["Member", "Group Head"];
 
 export default function Family_Head_Manage_Members() {
+    const router = useRouter();
     const { width } = useWindowDimensions();
-
     const isMobile = width < 600;
     const isTablet = width >= 600 && width < 1000;
 
-    const [members, setMembers] = useState(initialMembers);
+    const [currentUser, setCurrentUser] = useState(null);
+    const [authLoading, setAuthLoading] = useState(true);
+
+    const [groups, setGroups] = useState([]);
+    const [selectedGroupId, setSelectedGroupId] = useState(null);
+    const [groupsLoading, setGroupsLoading] = useState(true);
+    const [groupsError, setGroupsError] = useState("");
+
+    // Icon-triggered WhatsApp-style group rename
+    const [isEditingGroupName, setIsEditingGroupName] = useState(false);
+    const [groupNameInput, setGroupNameInput] = useState("");
+    const [savingGroupName, setSavingGroupName] = useState(false);
+
+    const [members, setMembers] = useState([]);
+    const [membersLoading, setMembersLoading] = useState(false);
+    const [membersError, setMembersError] = useState("");
+    const [updatingMemberId, setUpdatingMemberId] = useState(null);
+
     const [search, setSearch] = useState("");
     const [selectedIds, setSelectedIds] = useState([]);
+    const [feedback, setFeedback] = useState(null);
 
-    const [memberModal, setMemberModal] = useState(false);
-    const [editingMember, setEditingMember] = useState(null);
-
-    const [name, setName] = useState("");
+    // Add Member by email only
+    const [addMemberModal, setAddMemberModal] = useState(false);
     const [email, setEmail] = useState("");
     const [formError, setFormError] = useState("");
+    const [savingMember, setSavingMember] = useState(false);
+
+    // Role picker modal (for quick role switching)
+    const [roleModalMember, setRoleModalMember] = useState(null);
 
     const [confirmAction, setConfirmAction] = useState(null);
+    const [actionLoading, setActionLoading] = useState(false);
+    const [copiedId, setCopiedId] = useState(false);
+
+    const selectedGroup =
+        groups.find((group) => group.id === selectedGroupId) || null;
+
+    const fetchManagedGroups = useCallback(async (uid) => {
+        if (!uid) {
+            setGroups([]);
+            setSelectedGroupId(null);
+            setGroupsLoading(false);
+            return;
+        }
+
+        try {
+            setGroupsLoading(true);
+            setGroupsError("");
+
+            const headQuery = query(
+                collection(db, "groups"),
+                where("headUid", "==", uid)
+            );
+            const headSnap = await getDocs(headQuery);
+
+            const groupMap = new Map();
+            headSnap.docs.forEach((groupDoc) => {
+                groupMap.set(groupDoc.id, { id: groupDoc.id, ...groupDoc.data() });
+            });
+
+            try {
+                const membershipQuery = query(
+                    collectionGroup(db, "members"),
+                    where("uid", "==", uid)
+                );
+                const membershipSnap = await getDocs(membershipQuery);
+                const headGroupRefs = membershipSnap.docs
+                    .filter((memberDoc) => memberDoc.data()?.role === "Group Head")
+                    .map((memberDoc) => memberDoc.ref.parent.parent)
+                    .filter((ref) => ref && !groupMap.has(ref.id));
+
+                await Promise.all(
+                    headGroupRefs.map(async (groupRef) => {
+                        const groupSnap = await getDoc(groupRef);
+                        if (groupSnap.exists()) {
+                            groupMap.set(groupSnap.id, {
+                                id: groupSnap.id,
+                                ...groupSnap.data(),
+                            });
+                        }
+                    })
+                );
+            } catch {
+                // Fallback to headUid groups if collectionGroup index is pending.
+            }
+
+            const mergedGroups = Array.from(groupMap.values()).sort((a, b) => {
+                const dateA = a.createdAt?.seconds || 0;
+                const dateB = b.createdAt?.seconds || 0;
+                return dateB - dateA;
+            });
+
+            setGroups(mergedGroups);
+            setSelectedGroupId((previousId) => {
+                if (
+                    previousId &&
+                    mergedGroups.some((group) => group.id === previousId)
+                ) {
+                    return previousId;
+                }
+                return mergedGroups[0]?.id || null;
+            });
+        } catch (err) {
+            console.log("Fetch managed groups error:", err);
+            setGroupsError(
+                err.code === "permission-denied"
+                    ? "Permission denied while loading your groups."
+                    : "Unable to load your family groups. Please try again."
+            );
+        } finally {
+            setGroupsLoading(false);
+        }
+    }, []);
+
+    const fetchGroupMembers = useCallback(async (groupId) => {
+        if (!groupId) {
+            setMembers([]);
+            setMembersLoading(false);
+            return;
+        }
+
+        try {
+            setMembersLoading(true);
+            setMembersError("");
+            setSelectedIds([]);
+
+            const membersRef = collection(db, "groups", groupId, "members");
+            const membersSnap = await getDocs(membersRef);
+
+            const loadedMembers = await Promise.all(
+                membersSnap.docs.map(async (memberDoc) => {
+                    const memberUid = memberDoc.data()?.uid || memberDoc.id;
+                    const memberData = memberDoc.data();
+                    let userData = {};
+
+                    try {
+                        const userSnap = await getDoc(doc(db, "users", memberUid));
+                        if (userSnap.exists()) {
+                            userData = userSnap.data();
+                        }
+                    } catch {
+                        // Keep member doc fields if user profile is unavailable.
+                    }
+
+                    return {
+                        id: memberDoc.id,
+                        uid: memberUid,
+                        name:
+                            memberData.name ||
+                            userData.name ||
+                            memberData.email?.split("@")[0] ||
+                            "Family Member",
+                        email: memberData.email || userData.email || "",
+                        photoURL: memberData.photoURL || userData.photoURL || "",
+                        role: memberData.role || "Member",
+                        joinedAt: memberData.joinedAt || null,
+                    };
+                })
+            );
+
+            loadedMembers.sort((a, b) => {
+                if (a.role === "Group Head" && b.role !== "Group Head") return -1;
+                if (a.role !== "Group Head" && b.role === "Group Head") return 1;
+                return (a.name || "").localeCompare(b.name || "");
+            });
+
+            setMembers(loadedMembers);
+        } catch (err) {
+            console.log("Fetch members error:", err);
+            setMembersError(
+                err.code === "permission-denied"
+                    ? "Permission denied while loading members."
+                    : "Unable to load group members. Please try again."
+            );
+        } finally {
+            setMembersLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        const unsubscribe = onAuthStateChanged(auth, (user) => {
+            setCurrentUser(user || null);
+            setAuthLoading(false);
+            if (user) {
+                fetchManagedGroups(user.uid);
+            } else {
+                setGroups([]);
+                setSelectedGroupId(null);
+                setMembers([]);
+                setGroupsLoading(false);
+            }
+        });
+        return unsubscribe;
+    }, [fetchManagedGroups]);
+
+    useEffect(() => {
+        setIsEditingGroupName(false);
+        if (selectedGroup) {
+            setGroupNameInput(selectedGroup.groupName || "");
+            fetchGroupMembers(selectedGroup.id);
+        } else {
+            setGroupNameInput("");
+            setMembers([]);
+        }
+    }, [selectedGroupId, selectedGroup?.id, fetchGroupMembers]);
 
     const filteredMembers = members.filter(
         (member) =>
-            member.name.toLowerCase().includes(search.toLowerCase()) ||
-            member.email.toLowerCase().includes(search.toLowerCase())
+            (member.name || "").toLowerCase().includes(search.toLowerCase()) ||
+            (member.email || "").toLowerCase().includes(search.toLowerCase())
     );
 
     const headCount = members.filter(
         (member) => member.role === "Group Head"
     ).length;
+
+    const handleSaveGroupName = async () => {
+        if (!selectedGroup) return;
+        const trimmed = groupNameInput.trim();
+        if (trimmed.length < 3) {
+            setFeedback({
+                type: "error",
+                text: "Group name must contain at least 3 characters.",
+            });
+            return;
+        }
+        if (trimmed === (selectedGroup.groupName || "").trim()) {
+            setIsEditingGroupName(false);
+            return;
+        }
+
+        try {
+            setSavingGroupName(true);
+            setFeedback(null);
+            await updateDoc(doc(db, "groups", selectedGroup.id), {
+                groupName: trimmed,
+                updatedAt: serverTimestamp(),
+            });
+            setGroups((previous) =>
+                previous.map((group) =>
+                    group.id === selectedGroup.id
+                        ? { ...group, groupName: trimmed }
+                        : group
+                )
+            );
+            setIsEditingGroupName(false);
+            setFeedback({
+                type: "success",
+                text: `Group name updated to "${trimmed}".`,
+            });
+        } catch (err) {
+            console.log("Update group name error:", err);
+            setFeedback({
+                type: "error",
+                text:
+                    err.code === "permission-denied"
+                        ? "Permission denied while renaming this group."
+                        : "Unable to save group name.",
+            });
+        } finally {
+            setSavingGroupName(false);
+        }
+    };
+
+    const handleCopyGroupId = async () => {
+        if (!selectedGroup?.id) return;
+        try {
+            await Clipboard.setStringAsync(selectedGroup.id);
+            setCopiedId(true);
+            setTimeout(() => setCopiedId(false), 2000);
+        } catch {
+            // Clipboard fallback handled silently.
+        }
+    };
+
+    const handleUpdateRole = async (member, nextRole) => {
+        if (!selectedGroup || !member) return;
+        const targetDocId = member.id || member.uid;
+        const targetUid = member.uid || member.id;
+        if (
+            targetUid === currentUser?.uid &&
+            headCount <= 1 &&
+            nextRole !== "Group Head"
+        ) {
+            setFeedback({
+                type: "error",
+                text: "At least one Group Head is required in the group.",
+            });
+            return;
+        }
+        try {
+            setUpdatingMemberId(targetDocId);
+            setFeedback(null);
+            const groupRef = doc(db, "groups", selectedGroup.id);
+            const memberRef = doc(
+                db,
+                "groups",
+                selectedGroup.id,
+                "members",
+                targetDocId
+            );
+            if (nextRole === "Group Head") {
+                await runTransaction(db, async (transaction) => {
+                    const groupSnap = await transaction.get(groupRef);
+                    if (!groupSnap.exists()) {
+                        throw new Error("Group document not found.");
+                    }
+                    transaction.update(memberRef, {
+                        role: "Group Head",
+                        updatedAt: serverTimestamp(),
+                    });
+                    transaction.update(groupRef, {
+                        headUid: targetUid,
+                        headName:
+                            member.name || groupSnap.data()?.headName || "Family Head",
+                        headEmail: member.email || groupSnap.data()?.headEmail || "",
+                        updatedAt: serverTimestamp(),
+                    });
+                });
+                setGroups((previous) =>
+                    previous.map((group) =>
+                        group.id === selectedGroup.id
+                            ? {
+                                ...group,
+                                headUid: targetUid,
+                                headName: member.name || group.headName,
+                                headEmail: member.email || group.headEmail,
+                            }
+                            : group
+                    )
+                );
+            } else {
+                await updateDoc(memberRef, {
+                    role: nextRole,
+                    updatedAt: serverTimestamp(),
+                });
+            }
+            setMembers((previous) =>
+                previous.map((item) =>
+                    (item.id || item.uid) === targetDocId
+                        ? { ...item, role: nextRole }
+                        : item
+                )
+            );
+            setFeedback({
+                type: "success",
+                text: `${member.name} is now ${nextRole}.`,
+            });
+        } catch (err) {
+            console.log("Role update error:", err);
+            setFeedback({
+                type: "error",
+                text:
+                    err.code === "permission-denied"
+                        ? "Permission denied while updating member role."
+                        : err.message || "Unable to update member role.",
+            });
+        } finally {
+            setUpdatingMemberId(null);
+            setRoleModalMember(null);
+            setConfirmAction(null);
+            setActionLoading(false);
+        }
+    };
 
     const toggleSelect = (id) => {
         setSelectedIds((previous) =>
@@ -101,117 +439,188 @@ export default function Family_Head_Manage_Members() {
     };
 
     const openAddModal = () => {
-        setEditingMember(null);
-        setName("");
         setEmail("");
         setFormError("");
-        setMemberModal(true);
+        setAddMemberModal(true);
     };
 
-    const openEditModal = (member) => {
-        setEditingMember(member);
-        setName(member.name);
-        setEmail(member.email);
-        setFormError("");
-        setMemberModal(true);
-    };
-
-    const saveMember = () => {
-        if (!name.trim() || !email.trim()) {
-            setFormError("Please enter both name and email.");
-            return;
-        }
-
+    const addMemberByEmail = async () => {
+        if (!selectedGroup) return;
+        const trimmedEmail = email.trim().toLowerCase();
         const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-        if (!emailPattern.test(email.trim())) {
+        if (!trimmedEmail || !emailPattern.test(trimmedEmail)) {
             setFormError("Please enter a valid email address.");
             return;
         }
-
         const duplicate = members.some(
-            (member) =>
-                member.email.toLowerCase() === email.trim().toLowerCase() &&
-                member.id !== editingMember?.id
+            (member) => (member.email || "").toLowerCase() === trimmedEmail
         );
-
         if (duplicate) {
             setFormError("This email is already in your family group.");
             return;
         }
-
-        if (editingMember) {
-            setMembers((previous) =>
-                previous.map((member) =>
-                    member.id === editingMember.id
-                        ? { ...member, name: name.trim(), email: email.trim() }
-                        : member
+        try {
+            setSavingMember(true);
+            setFormError("");
+            const userQuery = query(
+                collection(db, "users"),
+                where("email", "==", trimmedEmail)
+            );
+            const userSnap = await getDocs(userQuery);
+            if (userSnap.empty) {
+                setFormError(
+                    "No registered user found with that email. Share your Group ID so they can join after signing up."
+                );
+                return;
+            }
+            const targetUserDoc = userSnap.docs[0];
+            const targetUid = targetUserDoc.id;
+            const targetData = targetUserDoc.data();
+            const groupRef = doc(db, "groups", selectedGroup.id);
+            const memberRef = doc(
+                db,
+                "groups",
+                selectedGroup.id,
+                "members",
+                targetUid
+            );
+            await runTransaction(db, async (transaction) => {
+                const existingMember = await transaction.get(memberRef);
+                if (existingMember.exists()) {
+                    throw new Error("This user is already in the group.");
+                }
+                const groupSnap = await transaction.get(groupRef);
+                if (!groupSnap.exists()) {
+                    throw new Error("Group document not found.");
+                }
+                transaction.set(memberRef, {
+                    email: targetData.email || trimmedEmail,
+                    joinedAt: serverTimestamp(),
+                    name: targetData.name || trimmedEmail.split("@")[0],
+                    photoURL: targetData.photoURL || "",
+                    role: "Member",
+                    uid: targetUid,
+                });
+                transaction.update(groupRef, {
+                    memberCount: increment(1),
+                    updatedAt: serverTimestamp(),
+                });
+            });
+            await fetchGroupMembers(selectedGroup.id);
+            setGroups((previous) =>
+                previous.map((group) =>
+                    group.id === selectedGroup.id
+                        ? { ...group, memberCount: (group.memberCount || 0) + 1 }
+                        : group
                 )
             );
-        } else {
-            const newMember = {
-                id: Date.now().toString(),
-                name: name.trim(),
-                email: email.trim(),
-                role: "Member",
-            };
-
-            setMembers((previous) => [...previous, newMember]);
+            setFeedback({
+                type: "success",
+                text: `${trimmedEmail} added to ${selectedGroup.groupName}.`,
+            });
+            setAddMemberModal(false);
+        } catch (err) {
+            console.log("Add member error:", err);
+            setFormError(
+                err.code === "permission-denied"
+                    ? "Permission denied by Firestore security rules."
+                    : err.message || "Unable to add member."
+            );
+        } finally {
+            setSavingMember(false);
         }
-
-        setMemberModal(false);
-        setEditingMember(null);
     };
 
-    const deleteMembers = () => {
-        const ids = confirmAction?.ids || [];
-
-        setMembers((previous) =>
-            previous.filter((member) => !ids.includes(member.id))
+    const deleteMembers = async () => {
+        if (!selectedGroup) return;
+        const ids = (confirmAction?.ids || []).filter(
+            (id) => id !== currentUser?.uid && id !== selectedGroup.headUid
         );
-
-        setSelectedIds((previous) =>
-            previous.filter((id) => !ids.includes(id))
-        );
-
-        setConfirmAction(null);
+        if (ids.length === 0) {
+            setFeedback({
+                type: "error",
+                text: "You cannot remove the primary Group Head from the group.",
+            });
+            setConfirmAction(null);
+            return;
+        }
+        try {
+            setActionLoading(true);
+            setFeedback(null);
+            const groupRef = doc(db, "groups", selectedGroup.id);
+            await runTransaction(db, async (transaction) => {
+                const groupSnap = await transaction.get(groupRef);
+                let removedCount = 0;
+                for (const id of ids) {
+                    const memberRef = doc(db, "groups", selectedGroup.id, "members", id);
+                    const memberSnap = await transaction.get(memberRef);
+                    if (memberSnap.exists()) {
+                        transaction.delete(memberRef);
+                        removedCount += 1;
+                    }
+                }
+                if (groupSnap.exists() && removedCount > 0) {
+                    const currentCount = groupSnap.data()?.memberCount || 0;
+                    transaction.update(groupRef, {
+                        memberCount: Math.max(0, currentCount - removedCount),
+                        updatedAt: serverTimestamp(),
+                    });
+                }
+            });
+            setMembers((previous) =>
+                previous.filter((member) => !ids.includes(member.id))
+            );
+            setGroups((previous) =>
+                previous.map((group) =>
+                    group.id === selectedGroup.id
+                        ? {
+                            ...group,
+                            memberCount: Math.max(
+                                0,
+                                (group.memberCount || members.length) - ids.length
+                            ),
+                        }
+                        : group
+                )
+            );
+            setSelectedIds((previous) => previous.filter((id) => !ids.includes(id)));
+            setFeedback({
+                type: "success",
+                text: `Removed ${ids.length} member(s) from ${selectedGroup.groupName}.`,
+            });
+        } catch (err) {
+            console.log("Delete members error:", err);
+            setFeedback({
+                type: "error",
+                text: "Unable to remove selected member(s).",
+            });
+        } finally {
+            setActionLoading(false);
+            setConfirmAction(null);
+        }
     };
 
-    const transferHead = () => {
-        const newHeadId = confirmAction?.ids?.[0];
-
-        if (!newHeadId) return;
-
-        setMembers((previous) =>
-            previous.map((member) => ({
-                ...member,
-                role: member.id === newHeadId ? "Group Head" : "Member",
-            }))
-        );
-
-        setSelectedIds([]);
-        setConfirmAction(null);
+    const confirmRoleChange = async () => {
+        const targetMember = confirmAction?.member;
+        const nextRole = confirmAction?.nextRole;
+        if (!targetMember || !nextRole) return;
+        setActionLoading(true);
+        await handleUpdateRole(targetMember, nextRole);
     };
-
-    const selectedHead = members.find(
-        (member) =>
-            selectedIds.includes(member.id) &&
-            member.role === "Group Head"
-    );
 
     const renderMember = (member) => {
         const selected = selectedIds.includes(member.id);
         const isHead = member.role === "Group Head";
-
+        const isUpdating = updatingMemberId === member.id;
+        const isSoleCurrentHead =
+            member.uid === currentUser?.uid && headCount <= 1 && isHead;
         return (
             <View
                 key={member.id}
                 style={[
                     styles.memberCard,
                     selected && styles.selectedCard,
-                    {
-                        width: isMobile ? "100%" : isTablet ? "48.5%" : "32%",
-                    },
+                    { width: isMobile ? "100%" : isTablet ? "48.5%" : "32%" },
                 ]}
             >
                 <View style={styles.memberTop}>
@@ -221,14 +630,13 @@ export default function Family_Head_Manage_Members() {
                     >
                         <Ionicons
                             name={selected ? "checkbox" : "square-outline"}
-                            size={23}
-                            color={selected ? COLORS.teal : COLORS.muted}
+                            size={21}
+                            color={selected ? PALETTE.teal : PALETTE.mutedInk}
                         />
                     </TouchableOpacity>
-
-                    <View style={styles.avatar}>
+                    <View style={[styles.avatar, isHead && styles.avatarHead]}>
                         <Text style={styles.avatarText}>
-                            {member.name
+                            {(member.name || "U")
                                 .split(" ")
                                 .map((word) => word[0])
                                 .slice(0, 2)
@@ -236,466 +644,678 @@ export default function Family_Head_Manage_Members() {
                                 .toUpperCase()}
                         </Text>
                     </View>
-
                     <View style={styles.memberInfo}>
                         <Text style={styles.memberName} numberOfLines={1}>
                             {member.name}
+                            {member.uid === currentUser?.uid ? " (You)" : ""}
                         </Text>
                         <Text style={styles.memberEmail} numberOfLines={1}>
-                            {member.email}
+                            {member.email || "No email"}
                         </Text>
                     </View>
-
-                    <TouchableOpacity
-                        onPress={() => openEditModal(member)}
-                        style={styles.iconButton}
-                    >
-                        <Ionicons
-                            name="create-outline"
-                            size={19}
-                            color={COLORS.dark}
-                        />
-                    </TouchableOpacity>
                 </View>
-
                 <View style={styles.memberBottom}>
-                    <View
+                    <TouchableOpacity
+                        disabled={isUpdating || isSoleCurrentHead}
+                        onPress={() => setRoleModalMember(member)}
                         style={[
                             styles.roleBadge,
                             isHead ? styles.headBadge : styles.memberBadge,
                         ]}
+                        activeOpacity={0.75}
                     >
                         <Ionicons
                             name={isHead ? "shield-checkmark" : "person-outline"}
-                            size={13}
-                            color={isHead ? COLORS.green : COLORS.dark}
+                            size={12.5}
+                            color={isHead ? PALETTE.canvas : PALETTE.dark}
                         />
                         <Text
                             style={[
                                 styles.roleText,
-                                { color: isHead ? COLORS.green : COLORS.dark },
+                                { color: isHead ? PALETTE.canvas : PALETTE.dark },
                             ]}
                         >
                             {member.role}
                         </Text>
-                    </View>
-
-                    <TouchableOpacity
-                        onPress={() =>
-                            setConfirmAction({
-                                type: "delete",
-                                ids: [member.id],
-                            })
-                        }
-                        style={styles.deleteButton}
-                    >
-                        <Ionicons
-                            name="trash-outline"
-                            size={15}
-                            color={COLORS.coral}
+                        <Feather
+                            name="chevron-down"
+                            size={12}
+                            color={isHead ? PALETTE.canvas : PALETTE.dark}
                         />
-                        <Text style={styles.deleteText}>Remove</Text>
                     </TouchableOpacity>
+                    {member.uid !== currentUser?.uid &&
+                        member.uid !== selectedGroup?.headUid ? (
+                        <TouchableOpacity
+                            onPress={() =>
+                                setConfirmAction({ type: "delete", ids: [member.id] })
+                            }
+                            style={styles.deleteButton}
+                        >
+                            <Ionicons
+                                name="trash-outline"
+                                size={14}
+                                color={PALETTE.accent}
+                            />
+                            <Text style={styles.deleteText}>Remove</Text>
+                        </TouchableOpacity>
+                    ) : null}
                 </View>
             </View>
         );
     };
 
+    if (authLoading) {
+        return (
+            <View style={styles.centerScreen}>
+                <ActivityIndicator size="large" color={PALETTE.accent} />
+                <Text style={styles.loadingLabel}>Checking your session...</Text>
+            </View>
+        );
+    }
+
+    if (!currentUser) {
+        return (
+            <View style={styles.centerScreen}>
+                <View style={styles.emptyCardBox}>
+                    <Feather name="lock" size={26} color={PALETTE.accent} />
+                    <Text style={styles.emptyTitle}>Sign in required</Text>
+                    <Text style={styles.emptySubtitle}>
+                        Log in to manage your family groups and member roles.
+                    </Text>
+                    <TouchableOpacity
+                        style={styles.primaryActionButton}
+                        onPress={() => router.push("/Container/Login")}
+                    >
+                        <Text style={styles.primaryActionText}>Go to Login</Text>
+                    </TouchableOpacity>
+                </View>
+            </View>
+        );
+    }
+
     return (
         <View style={styles.screen}>
-            <StatusBar barStyle="dark-content" />
-
+            <StatusBar barStyle="light-content" />
             <ScrollView
                 contentContainerStyle={[
                     styles.scrollContent,
-                    { paddingHorizontal: isMobile ? 16 : 30 },
+                    { paddingHorizontal: isMobile ? 14 : 28 },
                 ]}
                 showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
             >
                 <View style={styles.container}>
-                    {/* Header */}
-                    <View style={styles.header}>
-                        <View style={styles.headerText}>
-                            <Text style={styles.eyebrow}>FAMILY MANAGEMENT</Text>
-
-                            <Text style={styles.pageTitle}>
-                                Manage Members
-                            </Text>
-
-                            <Text style={styles.subtitle}>
-                                Manage your family group, members and leadership.
-                            </Text>
-                        </View>
-
-                        <TouchableOpacity
-                            style={styles.addButton}
-                            onPress={openAddModal}
-                            activeOpacity={0.85}
-                        >
-                            <Ionicons name="person-add-outline" size={19} color="#fff" />
-                            <Text style={styles.addButtonText}>Add Member</Text>
-                        </TouchableOpacity>
-                    </View>
-
-                    {/* Statistics */}
-                    <View
-                        style={[
-                            styles.statsContainer,
-                            isMobile && styles.mobileStats,
-                        ]}
-                    >
-                        <View style={styles.statCard}>
-                            <View style={[styles.statIcon, styles.tealIcon]}>
-                                <Ionicons name="people-outline" size={21} color={COLORS.teal} />
-                            </View>
-                            <View>
-                                <Text style={styles.statValue}>{members.length}</Text>
-                                <Text style={styles.statLabel}>Total Members</Text>
-                            </View>
-                        </View>
-
-                        <View style={styles.statCard}>
-                            <View style={[styles.statIcon, styles.greenIcon]}>
+                    {/* WhatsApp + Geo-Map Dark Slate Header */}
+                    <View style={styles.topBar}>
+                        <View style={styles.topBarLeft}>
+                            <View style={styles.topBarIcon}>
                                 <Ionicons
-                                    name="shield-checkmark-outline"
-                                    size={21}
-                                    color={COLORS.green}
+                                    name="location-outline"
+                                    size={20}
+                                    color={PALETTE.canvas}
                                 />
                             </View>
                             <View>
-                                <Text style={styles.statValue}>{headCount}</Text>
-                                <Text style={styles.statLabel}>Group Head</Text>
+                                <Text style={styles.topBarEyebrow}>GEO FAMILY ADMIN</Text>
+                                <Text style={styles.pageTitle}>Manage Members</Text>
                             </View>
                         </View>
-
-                        <View style={styles.statCard}>
-                            <View style={[styles.statIcon, styles.coralIcon]}>
-                                <Ionicons
-                                    name="person-outline"
-                                    size={21}
-                                    color={COLORS.coral}
-                                />
-                            </View>
-                            <View>
-                                <Text style={styles.statValue}>
-                                    {members.length - headCount}
-                                </Text>
-                                <Text style={styles.statLabel}>Family Members</Text>
-                            </View>
-                        </View>
-                    </View>
-
-                    {/* Member section */}
-                    <View style={styles.section}>
-                        <View style={styles.sectionHeader}>
-                            <View>
-                                <Text style={styles.sectionTitle}>Your Family</Text>
-                                <Text style={styles.sectionSubtitle}>
-                                    View and manage everyone in your group.
-                                </Text>
-                            </View>
-
-                            <Text style={styles.countText}>
-                                {filteredMembers.length} members
-                            </Text>
-                        </View>
-
-                        {/* Search */}
-                        <View style={styles.searchContainer}>
-                            <Ionicons
-                                name="search-outline"
-                                size={20}
-                                color={COLORS.muted}
-                            />
-
-                            <TextInput
-                                value={search}
-                                onChangeText={setSearch}
-                                placeholder="Search by name or email..."
-                                placeholderTextColor="#92989B"
-                                style={styles.searchInput}
-                            />
-
-                            {search.length > 0 && (
-                                <TouchableOpacity onPress={() => setSearch("")}>
-                                    <Ionicons
-                                        name="close-circle"
-                                        size={19}
-                                        color={COLORS.muted}
-                                    />
-                                </TouchableOpacity>
-                            )}
-                        </View>
-
-                        {/* Selection actions */}
-                        <View style={styles.selectionBar}>
+                        {selectedGroup ? (
                             <TouchableOpacity
-                                onPress={selectAll}
-                                style={styles.selectAllButton}
+                                style={styles.addButton}
+                                onPress={openAddModal}
+                                activeOpacity={0.85}
                             >
-                                <Ionicons
-                                    name={
-                                        filteredMembers.length > 0 &&
-                                            selectedIds.length === filteredMembers.length
-                                            ? "checkbox"
-                                            : "square-outline"
-                                    }
-                                    size={19}
-                                    color={COLORS.teal}
-                                />
-                                <Text style={styles.selectAllText}>Select all</Text>
+                                <Feather name="user-plus" size={16} color={PALETTE.canvas} />
+                                <Text style={styles.addButtonText}>Add by Email</Text>
                             </TouchableOpacity>
+                        ) : null}
+                    </View>
 
-                            {selectedIds.length > 0 && (
-                                <View style={styles.selectedActions}>
-                                    <Text style={styles.selectedCount}>
-                                        {selectedIds.length} selected
-                                    </Text>
+                    {feedback ? (
+                        <View
+                            style={[
+                                styles.feedbackBanner,
+                                feedback.type === "error"
+                                    ? styles.feedbackError
+                                    : styles.feedbackSuccess,
+                            ]}
+                        >
+                            <Feather
+                                name={
+                                    feedback.type === "error" ? "alert-circle" : "check-circle"
+                                }
+                                size={16}
+                                color={
+                                    feedback.type === "error" ? PALETTE.accent : PALETTE.teal
+                                }
+                            />
+                            <Text style={styles.feedbackText}>{feedback.text}</Text>
+                            <TouchableOpacity onPress={() => setFeedback(null)}>
+                                <Ionicons name="close" size={18} color={PALETTE.dark} />
+                            </TouchableOpacity>
+                        </View>
+                    ) : null}
 
-                                    {selectedIds.length === 1 && !selectedHead && (
-                                        <TouchableOpacity
-                                            style={styles.promoteButton}
-                                            onPress={() =>
-                                                setConfirmAction({
-                                                    type: "transfer",
-                                                    ids: selectedIds,
-                                                })
-                                            }
-                                        >
-                                            <Ionicons
-                                                name="shield-checkmark-outline"
-                                                size={15}
-                                                color={COLORS.green}
-                                            />
-                                            <Text style={styles.promoteText}>
-                                                Make Group Head
-                                            </Text>
-                                        </TouchableOpacity>
-                                    )}
-
-                                    <TouchableOpacity
-                                        style={styles.bulkDeleteButton}
-                                        onPress={() =>
-                                            setConfirmAction({
-                                                type: "delete",
-                                                ids: selectedIds,
-                                            })
-                                        }
+                    {groupsLoading ? (
+                        <View style={styles.sectionLoader}>
+                            <ActivityIndicator size="large" color={PALETTE.accent} />
+                            <Text style={styles.loadingLabel}>
+                                Loading your family groups...
+                            </Text>
+                        </View>
+                    ) : groupsError ? (
+                        <View style={styles.emptyCardBox}>
+                            <Feather
+                                name="alert-triangle"
+                                size={26}
+                                color={PALETTE.accent}
+                            />
+                            <Text style={styles.emptyTitle}>Could not load groups</Text>
+                            <Text style={styles.emptySubtitle}>{groupsError}</Text>
+                            <TouchableOpacity
+                                style={styles.primaryActionButton}
+                                onPress={() => fetchManagedGroups(currentUser.uid)}
+                            >
+                                <Text style={styles.primaryActionText}>Try again</Text>
+                            </TouchableOpacity>
+                        </View>
+                    ) : groups.length === 0 ? (
+                        <View style={styles.emptyCardBox}>
+                            <Ionicons name="people-outline" size={34} color={PALETTE.teal} />
+                            <Text style={styles.emptyTitle}>No family groups yet</Text>
+                            <Text style={styles.emptySubtitle}>
+                                Create a family group first to invite members and manage roles.
+                            </Text>
+                            <TouchableOpacity
+                                style={styles.primaryActionButton}
+                                onPress={() => router.push("/Container/CreateGroup")}
+                            >
+                                <Text style={styles.primaryActionText}>Create Group</Text>
+                            </TouchableOpacity>
+                        </View>
+                    ) : (
+                        <>
+                            {/* Group Switcher + Icon-Triggered Rename + Invite Key */}
+                            <View style={styles.selectorCard}>
+                                <View style={styles.selectorHeader}>
+                                    <ScrollView
+                                        horizontal
+                                        showsHorizontalScrollIndicator={false}
+                                        contentContainerStyle={styles.groupTabsRow}
                                     >
-                                        <Ionicons
-                                            name="trash-outline"
-                                            size={15}
-                                            color={COLORS.coral}
+                                        {groups.map((group) => {
+                                            const active = group.id === selectedGroup?.id;
+                                            return (
+                                                <TouchableOpacity
+                                                    key={group.id}
+                                                    onPress={() => setSelectedGroupId(group.id)}
+                                                    style={[
+                                                        styles.groupPill,
+                                                        active && styles.groupPillActive,
+                                                    ]}
+                                                    activeOpacity={0.8}
+                                                >
+                                                    <Feather
+                                                        name="users"
+                                                        size={13.5}
+                                                        color={active ? PALETTE.canvas : PALETTE.dark}
+                                                    />
+                                                    <Text
+                                                        style={[
+                                                            styles.groupPillText,
+                                                            active && styles.groupPillTextActive,
+                                                        ]}
+                                                    >
+                                                        {group.groupName || "Unnamed Group"}
+                                                    </Text>
+                                                    <View
+                                                        style={[
+                                                            styles.groupPillBadge,
+                                                            active && styles.groupPillBadgeActive,
+                                                        ]}
+                                                    >
+                                                        <Text
+                                                            style={[
+                                                                styles.groupPillBadgeText,
+                                                                active && styles.groupPillBadgeTextActive,
+                                                            ]}
+                                                        >
+                                                            {group.memberCount ?? 1}
+                                                        </Text>
+                                                    </View>
+                                                </TouchableOpacity>
+                                            );
+                                        })}
+                                    </ScrollView>
+                                    <TouchableOpacity
+                                        onPress={() => fetchManagedGroups(currentUser.uid)}
+                                        style={styles.refreshChip}
+                                    >
+                                        <Feather
+                                            name="refresh-cw"
+                                            size={13.5}
+                                            color={PALETTE.canvas}
                                         />
-                                        <Text style={styles.deleteText}>Remove</Text>
                                     </TouchableOpacity>
                                 </View>
-                            )}
-                        </View>
 
-                        {/* Member cards */}
-                        <View style={styles.memberGrid}>
-                            {filteredMembers.map(renderMember)}
-                        </View>
-
-                        {filteredMembers.length === 0 && (
-                            <View style={styles.emptyState}>
-                                <Ionicons
-                                    name="people-outline"
-                                    size={42}
-                                    color={COLORS.teal}
-                                />
-                                <Text style={styles.emptyTitle}>No members found</Text>
-                                <Text style={styles.emptySubtitle}>
-                                    Try another search or add a new member.
-                                </Text>
+                                {selectedGroup ? (
+                                    <View style={styles.groupMetaBar}>
+                                        <View style={styles.groupTitleBlock}>
+                                            {isEditingGroupName ? (
+                                                <View style={styles.inlineRenameRow}>
+                                                    <TextInput
+                                                        value={groupNameInput}
+                                                        onChangeText={setGroupNameInput}
+                                                        autoFocus
+                                                        maxLength={50}
+                                                        style={styles.inlineRenameInput}
+                                                        editable={!savingGroupName}
+                                                    />
+                                                    <TouchableOpacity
+                                                        onPress={handleSaveGroupName}
+                                                        disabled={savingGroupName}
+                                                        style={styles.inlineConfirmBtn}
+                                                    >
+                                                        {savingGroupName ? (
+                                                            <ActivityIndicator
+                                                                size="small"
+                                                                color={PALETTE.canvas}
+                                                            />
+                                                        ) : (
+                                                            <Feather
+                                                                name="check"
+                                                                size={14}
+                                                                color={PALETTE.canvas}
+                                                            />
+                                                        )}
+                                                    </TouchableOpacity>
+                                                    <TouchableOpacity
+                                                        onPress={() => {
+                                                            setIsEditingGroupName(false);
+                                                            setGroupNameInput(selectedGroup.groupName || "");
+                                                        }}
+                                                        style={styles.inlineCancelBtn}
+                                                    >
+                                                        <Feather
+                                                            name="x"
+                                                            size={14}
+                                                            color={PALETTE.dark}
+                                                        />
+                                                    </TouchableOpacity>
+                                                </View>
+                                            ) : (
+                                                <View style={styles.groupTitleRow}>
+                                                    <Text style={styles.selectedGroupTitle}>
+                                                        {selectedGroup.groupName || "Family Group"}
+                                                    </Text>
+                                                    <TouchableOpacity
+                                                        onPress={() => {
+                                                            setGroupNameInput(selectedGroup.groupName || "");
+                                                            setIsEditingGroupName(true);
+                                                        }}
+                                                        style={styles.editPencilBtn}
+                                                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                                    >
+                                                        <Feather
+                                                            name="edit-2"
+                                                            size={14}
+                                                            color={PALETTE.teal}
+                                                        />
+                                                    </TouchableOpacity>
+                                                </View>
+                                            )}
+                                        </View>
+                                        <TouchableOpacity
+                                            onPress={handleCopyGroupId}
+                                            style={styles.inviteChip}
+                                        >
+                                            <Feather
+                                                name={copiedId ? "check" : "copy"}
+                                                size={13}
+                                                color={PALETTE.dark}
+                                            />
+                                            <Text numberOfLines={1} style={styles.inviteChipText}>
+                                                {copiedId ? "Key Copied" : `Key: ${selectedGroup.id}`}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    </View>
+                                ) : null}
                             </View>
-                        )}
-                    </View>
 
-                    {/* Group Head information */}
-                    <View style={styles.infoBox}>
-                        <View style={styles.infoIcon}>
-                            <Ionicons
-                                name="information-circle-outline"
-                                size={22}
-                                color={COLORS.teal}
-                            />
-                        </View>
+                            {/* Stats Strip */}
+                            <View
+                                style={[styles.statsContainer, isMobile && styles.mobileStats]}
+                            >
+                                <View style={styles.statCard}>
+                                    <View style={[styles.statIcon, styles.tealIcon]}>
+                                        <Ionicons
+                                            name="people-outline"
+                                            size={19}
+                                            color={PALETTE.dark}
+                                        />
+                                    </View>
+                                    <View>
+                                        <Text style={styles.statValue}>{members.length}</Text>
+                                        <Text style={styles.statLabel}>Members</Text>
+                                    </View>
+                                </View>
+                                <View style={styles.statCard}>
+                                    <View style={[styles.statIcon, styles.accentIcon]}>
+                                        <Ionicons
+                                            name="shield-checkmark-outline"
+                                            size={19}
+                                            color={PALETTE.canvas}
+                                        />
+                                    </View>
+                                    <View>
+                                        <Text style={styles.statValue}>{headCount}</Text>
+                                        <Text style={styles.statLabel}>Heads</Text>
+                                    </View>
+                                </View>
+                                <View style={styles.statCard}>
+                                    <View style={[styles.statIcon, styles.darkIcon]}>
+                                        <Ionicons
+                                            name="person-outline"
+                                            size={19}
+                                            color={PALETTE.canvas}
+                                        />
+                                    </View>
+                                    <View>
+                                        <Text style={styles.statValue}>
+                                            {Math.max(0, members.length - headCount)}
+                                        </Text>
+                                        <Text style={styles.statLabel}>Others</Text>
+                                    </View>
+                                </View>
+                            </View>
 
-                        <View style={{ flex: 1 }}>
-                            <Text style={styles.infoTitle}>
-                                About Group Head permissions
-                            </Text>
-                            <Text style={styles.infoText}>
-                                The Group Head manages family members, invitations and group
-                                settings. Transferring leadership gives the selected member
-                                the Group Head role and changes the previous head to Member.
-                            </Text>
-                        </View>
-                    </View>
+                            {/* Members Section */}
+                            <View style={styles.section}>
+                                <View style={styles.searchContainer}>
+                                    <Ionicons
+                                        name="search-outline"
+                                        size={18}
+                                        color={PALETTE.teal}
+                                    />
+                                    <TextInput
+                                        value={search}
+                                        onChangeText={setSearch}
+                                        placeholder="Search member by name or email..."
+                                        placeholderTextColor={PALETTE.mutedInk}
+                                        style={styles.searchInput}
+                                    />
+                                    {search.length > 0 && (
+                                        <TouchableOpacity onPress={() => setSearch("")}>
+                                            <Ionicons
+                                                name="close-circle"
+                                                size={18}
+                                                color={PALETTE.mutedInk}
+                                            />
+                                        </TouchableOpacity>
+                                    )}
+                                </View>
+                                <View style={styles.selectionBar}>
+                                    <TouchableOpacity
+                                        onPress={selectAll}
+                                        style={styles.selectAllButton}
+                                    >
+                                        <Ionicons
+                                            name={
+                                                filteredMembers.length > 0 &&
+                                                    selectedIds.length === filteredMembers.length
+                                                    ? "checkbox"
+                                                    : "square-outline"
+                                            }
+                                            size={18}
+                                            color={PALETTE.teal}
+                                        />
+                                        <Text style={styles.selectAllText}>Select all</Text>
+                                    </TouchableOpacity>
+                                    {selectedIds.length > 0 && (
+                                        <View style={styles.selectedActions}>
+                                            <Text style={styles.selectedCount}>
+                                                {selectedIds.length} selected
+                                            </Text>
+                                            <TouchableOpacity
+                                                style={styles.bulkDeleteButton}
+                                                onPress={() =>
+                                                    setConfirmAction({ type: "delete", ids: selectedIds })
+                                                }
+                                            >
+                                                <Ionicons
+                                                    name="trash-outline"
+                                                    size={14}
+                                                    color={PALETTE.accent}
+                                                />
+                                                <Text style={styles.deleteText}>Remove</Text>
+                                            </TouchableOpacity>
+                                        </View>
+                                    )}
+                                </View>
+                                {membersLoading ? (
+                                    <View style={styles.emptyState}>
+                                        <ActivityIndicator size="large" color={PALETTE.accent} />
+                                        <Text style={styles.emptySubtitle}>
+                                            Loading group members...
+                                        </Text>
+                                    </View>
+                                ) : membersError ? (
+                                    <View style={styles.emptyState}>
+                                        <Feather
+                                            name="alert-circle"
+                                            size={30}
+                                            color={PALETTE.accent}
+                                        />
+                                        <Text style={styles.emptyTitle}>Unable to load members</Text>
+                                        <Text style={styles.emptySubtitle}>{membersError}</Text>
+                                        <TouchableOpacity
+                                            style={styles.primaryActionButton}
+                                            onPress={() => fetchGroupMembers(selectedGroup.id)}
+                                        >
+                                            <Text style={styles.primaryActionText}>Try again</Text>
+                                        </TouchableOpacity>
+                                    </View>
+                                ) : (
+                                    <>
+                                        <View style={styles.memberGrid}>
+                                            {filteredMembers.map(renderMember)}
+                                        </View>
+                                        {filteredMembers.length === 0 && (
+                                            <View style={styles.emptyState}>
+                                                <Ionicons
+                                                    name="people-outline"
+                                                    size={38}
+                                                    color={PALETTE.teal}
+                                                />
+                                                <Text style={styles.emptyTitle}>No members found</Text>
+                                            </View>
+                                        )}
+                                    </>
+                                )}
+                            </View>
+                        </>
+                    )}
                 </View>
             </ScrollView>
 
-            {/* Add / Edit Member Modal */}
+            {/* Add Member by Email Only Modal */}
             <Modal
-                visible={memberModal}
+                visible={addMemberModal}
                 transparent
                 animationType="fade"
-                onRequestClose={() => setMemberModal(false)}
+                onRequestClose={() => setAddMemberModal(false)}
             >
                 <View style={styles.modalOverlay}>
                     <View
-                        style={[
-                            styles.modalContent,
-                            { width: isMobile ? "92%" : 440 },
-                        ]}
+                        style={[styles.modalContent, { width: isMobile ? "92%" : 400 }]}
                     >
                         <View style={styles.modalHeader}>
                             <View>
-                                <Text style={styles.modalTitle}>
-                                    {editingMember ? "Edit Member" : "Add Family Member"}
-                                </Text>
+                                <Text style={styles.modalTitle}>Add Member</Text>
                                 <Text style={styles.modalSubtitle}>
-                                    Enter the member's details below.
+                                    Invite a registered user by email only.
                                 </Text>
                             </View>
-
-                            <TouchableOpacity
-                                onPress={() => setMemberModal(false)}
-                                style={styles.closeButton}
-                            >
-                                <Ionicons
-                                    name="close"
-                                    size={22}
-                                    color={COLORS.dark}
-                                />
+                            <TouchableOpacity onPress={() => setAddMemberModal(false)}>
+                                <Ionicons name="close" size={22} color={PALETTE.dark} />
                             </TouchableOpacity>
                         </View>
-
-                        <Text style={styles.inputLabel}>Full Name</Text>
                         <View style={styles.inputContainer}>
-                            <Ionicons
-                                name="person-outline"
-                                size={19}
-                                color={COLORS.muted}
-                            />
-                            <TextInput
-                                value={name}
-                                onChangeText={setName}
-                                placeholder="Enter full name"
-                                style={styles.modalInput}
-                            />
-                        </View>
-
-                        <Text style={styles.inputLabel}>Email Address</Text>
-                        <View style={styles.inputContainer}>
-                            <Ionicons
-                                name="mail-outline"
-                                size={19}
-                                color={COLORS.muted}
-                            />
+                            <Ionicons name="mail-outline" size={18} color={PALETTE.teal} />
                             <TextInput
                                 value={email}
                                 onChangeText={setEmail}
-                                placeholder="Enter email address"
+                                placeholder="rahul@gmail.com"
+                                placeholderTextColor={PALETTE.mutedInk}
                                 keyboardType="email-address"
                                 autoCapitalize="none"
                                 style={styles.modalInput}
+                                editable={!savingMember}
                             />
                         </View>
-
                         {formError ? (
                             <Text style={styles.errorText}>{formError}</Text>
                         ) : null}
-
                         <TouchableOpacity
-                            style={styles.saveButton}
-                            onPress={saveMember}
+                            style={[
+                                styles.saveButton,
+                                savingMember && styles.disabledOpacity,
+                            ]}
+                            onPress={addMemberByEmail}
+                            disabled={savingMember}
                         >
-                            <Text style={styles.saveButtonText}>
-                                {editingMember ? "Save Changes" : "Add Member"}
-                            </Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                            style={styles.cancelButton}
-                            onPress={() => setMemberModal(false)}
-                        >
-                            <Text style={styles.cancelText}>Cancel</Text>
+                            {savingMember ? (
+                                <ActivityIndicator color={PALETTE.canvas} />
+                            ) : (
+                                <Text style={styles.saveButtonText}>Add Member</Text>
+                            )}
                         </TouchableOpacity>
                     </View>
                 </View>
             </Modal>
 
-            {/* Confirmation Modal */}
+            {/* Role-Only Selector Modal */}
+            <Modal
+                visible={!!roleModalMember}
+                transparent
+                animationType="fade"
+                onRequestClose={() => setRoleModalMember(null)}
+            >
+                {/* Tap/click outside the box to close */}
+                <Pressable
+                    style={styles.modalOverlay}
+                    onPress={() => setRoleModalMember(null)}
+                >
+                    {/* Stop clicks inside the modal from closing it */}
+                    <Pressable
+                        style={[styles.modalContent, { width: isMobile ? "90%" : 340 }]}
+                        onPress={(e) => e.stopPropagation()}
+                    >
+                        <View style={styles.modalHeader}>
+                            <Text style={styles.modalTitle}>Update Role</Text>
+                            <TouchableOpacity
+                                onPress={() => setRoleModalMember(null)}
+                                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                            >
+                                <Text style={styles.closeIcon}>✕</Text>
+                            </TouchableOpacity>
+                        </View>
+
+                        <Text style={styles.modalSubtitle}>
+                            {roleModalMember?.name} · {roleModalMember?.email}
+                        </Text>
+
+                        <View style={styles.roleOptionList}>
+                            {ROLE_OPTIONS.map((roleOpt) => {
+                                const active = roleModalMember?.role === roleOpt;
+                                return (
+                                    <TouchableOpacity
+                                        key={roleOpt}
+                                        style={[
+                                            styles.roleOptionBtn,
+                                            active && styles.roleOptionActive,
+                                        ]}
+                                        onPress={() => {
+                                            setRoleModalMember(null);
+                                            setConfirmAction({
+                                                type: "role",
+                                                member: roleModalMember,
+                                                nextRole: roleOpt,
+                                            });
+                                        }}
+                                    >
+                                        <Text
+                                            style={[
+                                                styles.roleOptionText,
+                                                active && styles.roleOptionTextActive,
+                                            ]}
+                                        >
+                                            {roleOpt}
+                                        </Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+
+                        {/* Cancel Button */}
+                        <TouchableOpacity
+                            style={styles.cancelBtn}
+                            onPress={() => setRoleModalMember(null)}
+                        >
+                            <Text style={styles.cancelBtnText}>Cancel</Text>
+                        </TouchableOpacity>
+                    </Pressable>
+                </Pressable>
+            </Modal>
+
+            {/* Confirm Action Modal */}
             <Modal
                 visible={!!confirmAction}
                 transparent
                 animationType="fade"
-                onRequestClose={() => setConfirmAction(null)}
+                onRequestClose={() => !actionLoading && setConfirmAction(null)}
             >
                 <View style={styles.modalOverlay}>
                     <View
-                        style={[
-                            styles.confirmContent,
-                            { width: isMobile ? "90%" : 400 },
-                        ]}
+                        style={[styles.confirmContent, { width: isMobile ? "90%" : 380 }]}
                     >
-                        <View style={styles.confirmIcon}>
-                            <Ionicons
-                                name={
-                                    confirmAction?.type === "delete"
-                                        ? "trash-outline"
-                                        : "shield-checkmark-outline"
-                                }
-                                size={27}
-                                color={
-                                    confirmAction?.type === "delete"
-                                        ? COLORS.coral
-                                        : COLORS.green
-                                }
-                            />
-                        </View>
-
                         <Text style={styles.confirmTitle}>
                             {confirmAction?.type === "delete"
                                 ? "Remove Member?"
-                                : "Transfer Group Leadership?"}
+                                : `Set Role to ${confirmAction?.nextRole}?`}
                         </Text>
-
                         <Text style={styles.confirmDescription}>
                             {confirmAction?.type === "delete"
-                                ? "Are you sure you want to remove the selected member(s) from this group?"
-                                : "The selected member will become the new Group Head. The current Group Head will become a Member."}
+                                ? "Remove selected member(s) from this circle?"
+                                : `Update ${confirmAction?.member?.name}'s role to ${confirmAction?.nextRole}?`}
                         </Text>
-
                         <View style={styles.confirmActions}>
                             <TouchableOpacity
                                 style={styles.confirmCancel}
                                 onPress={() => setConfirmAction(null)}
+                                disabled={actionLoading}
                             >
                                 <Text style={styles.cancelText}>Cancel</Text>
                             </TouchableOpacity>
-
                             <TouchableOpacity
                                 style={[
                                     styles.confirmButton,
-                                    confirmAction?.type === "delete"
-                                        ? styles.confirmDelete
-                                        : styles.confirmTransfer,
+                                    actionLoading && styles.disabledOpacity,
                                 ]}
                                 onPress={
                                     confirmAction?.type === "delete"
                                         ? deleteMembers
-                                        : transferHead
+                                        : confirmRoleChange
                                 }
+                                disabled={actionLoading}
                             >
-                                <Text style={styles.confirmButtonText}>
-                                    {confirmAction?.type === "delete"
-                                        ? "Remove"
-                                        : "Transfer"}
-                                </Text>
+                                {actionLoading ? (
+                                    <ActivityIndicator color={PALETTE.canvas} />
+                                ) : (
+                                    <Text style={styles.confirmButtonText}>Confirm</Text>
+                                )}
                             </TouchableOpacity>
                         </View>
                     </View>
@@ -706,218 +1326,404 @@ export default function Family_Head_Manage_Members() {
 }
 
 const styles = StyleSheet.create({
+    modalHeader: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginBottom: 4,
+    },
+    closeIcon: {
+        fontSize: 18,
+        fontWeight: "600",
+        color: "#6B7280",
+    },
+    cancelBtn: {
+        marginTop: 12,
+        paddingVertical: 10,
+        borderRadius: 8,
+        backgroundColor: "#76ABAE",
+        alignItems: "center",
+    },
+    cancelBtnText: {
+        fontSize: 14,
+        fontWeight: "600",
+        color: "#374151",
+    },
+    centerScreen: {
+        flex: 1,
+        backgroundColor: PALETTE.canvas,
+        justifyContent: "center",
+        alignItems: "center",
+        padding: 24,
+        gap: 12,
+    },
+    loadingLabel: {
+        fontSize: 13.5,
+        color: PALETTE.mutedInk,
+        fontWeight: "600",
+    },
     screen: {
         flex: 1,
-        backgroundColor: COLORS.background,
+        backgroundColor: PALETTE.canvas,
     },
     scrollContent: {
-        paddingTop: 30,
-        paddingBottom: 45,
+        paddingTop: 22,
+        paddingBottom: 42,
     },
     container: {
         width: "100%",
-        maxWidth: 1250,
+        maxWidth: 1140,
         alignSelf: "center",
+        gap: 14,
     },
-    header: {
+
+    topBar: {
+        backgroundColor: PALETTE.dark,
+        borderRadius: 16,
+        padding: 16,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
         flexWrap: "wrap",
-        gap: 18,
-        marginBottom: 25,
+        gap: 12,
     },
-    headerText: {
-        flex: 1,
-        minWidth: 200,
-    },
-    eyebrow: {
-        fontSize: 11,
-        fontWeight: "800",
-        letterSpacing: 1.7,
-        color: COLORS.teal,
-        marginBottom: 7,
-    },
-    pageTitle: {
-        fontSize: 29,
-        fontWeight: "800",
-        color: COLORS.dark,
-    },
-    subtitle: {
-        fontSize: 14,
-        color: COLORS.muted,
-        marginTop: 6,
-        lineHeight: 21,
-    },
-    addButton: {
-        backgroundColor: COLORS.dark,
+    topBarLeft: {
         flexDirection: "row",
         alignItems: "center",
+        gap: 12,
+    },
+    topBarIcon: {
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        backgroundColor: PALETTE.teal,
+        alignItems: "center",
         justifyContent: "center",
-        paddingHorizontal: 19,
-        paddingVertical: 13,
-        borderRadius: 10,
-        gap: 9,
+    },
+    topBarEyebrow: {
+        color: PALETTE.teal,
+        fontSize: 10.5,
+        fontWeight: "700",
+        letterSpacing: 1.2,
+    },
+    pageTitle: {
+        color: PALETTE.canvas,
+        fontSize: 20,
+        fontWeight: "700",
+    },
+    addButton: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 7,
+        backgroundColor: PALETTE.accent,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        borderRadius: 11,
     },
     addButtonText: {
-        color: COLORS.white,
+        color: PALETTE.canvas,
         fontSize: 13,
         fontWeight: "700",
     },
+
+    feedbackBanner: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        paddingHorizontal: 14,
+        paddingVertical: 11,
+        borderRadius: 12,
+        borderWidth: 1,
+    },
+    feedbackSuccess: {
+        backgroundColor: PALETTE.tealTint,
+        borderColor: PALETTE.teal,
+    },
+    feedbackError: {
+        backgroundColor: PALETTE.accentTint,
+        borderColor: PALETTE.accent,
+    },
+    feedbackText: {
+        flex: 1,
+        color: PALETTE.dark,
+        fontSize: 13,
+        fontWeight: "600",
+    },
+
+    selectorCard: {
+        backgroundColor: PALETTE.surface,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: PALETTE.border,
+        padding: 14,
+        gap: 12,
+    },
+    selectorHeader: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+    },
+    groupTabsRow: {
+        gap: 8,
+        paddingRight: 6,
+    },
+    groupPill: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 7,
+        backgroundColor: PALETTE.canvas,
+        borderWidth: 1,
+        borderColor: PALETTE.border,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderRadius: 999,
+    },
+    groupPillActive: {
+        backgroundColor: PALETTE.dark,
+        borderColor: PALETTE.dark,
+    },
+    groupPillText: {
+        color: PALETTE.dark,
+        fontSize: 13,
+        fontWeight: "600",
+    },
+    groupPillTextActive: {
+        color: PALETTE.canvas,
+    },
+    groupPillBadge: {
+        backgroundColor: PALETTE.tealTint,
+        paddingHorizontal: 7,
+        paddingVertical: 1,
+        borderRadius: 999,
+    },
+    groupPillBadgeActive: {
+        backgroundColor: PALETTE.teal,
+    },
+    groupPillBadgeText: {
+        color: PALETTE.dark,
+        fontSize: 11,
+        fontWeight: "700",
+    },
+    groupPillBadgeTextActive: {
+        color: PALETTE.dark,
+    },
+    refreshChip: {
+        width: 34,
+        height: 34,
+        borderRadius: 17,
+        backgroundColor: PALETTE.teal,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+
+    groupMetaBar: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        flexWrap: "wrap",
+        gap: 10,
+        paddingTop: 10,
+        borderTopWidth: 1,
+        borderTopColor: PALETTE.border,
+    },
+    groupTitleBlock: {
+        flex: 1,
+        minWidth: 200,
+    },
+    groupTitleRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+    },
+    selectedGroupTitle: {
+        color: PALETTE.dark,
+        fontSize: 17,
+        fontWeight: "700",
+    },
+    editPencilBtn: {
+        width: 28,
+        height: 28,
+        borderRadius: 14,
+        backgroundColor: PALETTE.tealTint,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    inlineRenameRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+    },
+    inlineRenameInput: {
+        flex: 1,
+        backgroundColor: PALETTE.canvas,
+        borderWidth: 1,
+        borderColor: PALETTE.teal,
+        borderRadius: 9,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        color: PALETTE.dark,
+        fontSize: 14,
+        fontWeight: "600",
+        ...(Platform.OS === "web" ? { outlineStyle: "none" } : {}),
+    },
+    inlineConfirmBtn: {
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        backgroundColor: PALETTE.accent,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    inlineCancelBtn: {
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        backgroundColor: PALETTE.darkTint,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    inviteChip: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        backgroundColor: PALETTE.tealTint,
+        borderWidth: 1,
+        borderColor: PALETTE.tealBorder,
+        paddingHorizontal: 11,
+        paddingVertical: 6,
+        borderRadius: 9,
+        maxWidth: 260,
+    },
+    inviteChipText: {
+        color: PALETTE.dark,
+        fontSize: 12,
+        fontWeight: "700",
+    },
+
     statsContainer: {
         flexDirection: "row",
-        flexWrap: "wrap",
-        gap: 13,
-        marginBottom: 27,
+        gap: 12,
     },
     mobileStats: {
         flexDirection: "column",
     },
     statCard: {
         flex: 1,
-        minWidth: 160,
-        backgroundColor: COLORS.white,
-        borderRadius: 13,
-        borderWidth: 1,
-        borderColor: "#EAE5DC",
-        padding: 17,
         flexDirection: "row",
         alignItems: "center",
-        gap: 13,
+        gap: 12,
+        backgroundColor: PALETTE.surface,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: PALETTE.border,
+        padding: 14,
     },
     statIcon: {
-        width: 43,
-        height: 43,
+        width: 40,
+        height: 40,
         borderRadius: 12,
         alignItems: "center",
         justifyContent: "center",
     },
-    tealIcon: {
-        backgroundColor: COLORS.lightTeal,
-    },
-    greenIcon: {
-        backgroundColor: COLORS.lightGreen,
-    },
-    coralIcon: {
-        backgroundColor: COLORS.lightCoral,
-    },
+    tealIcon: { backgroundColor: PALETTE.teal },
+    accentIcon: { backgroundColor: PALETTE.accent },
+    darkIcon: { backgroundColor: PALETTE.dark },
     statValue: {
-        fontSize: 23,
-        fontWeight: "800",
-        color: COLORS.dark,
+        color: PALETTE.dark,
+        fontSize: 19,
+        fontWeight: "700",
     },
     statLabel: {
+        color: PALETTE.mutedInk,
         fontSize: 12,
-        color: COLORS.muted,
-        marginTop: 2,
+        fontWeight: "600",
     },
+
     section: {
-        backgroundColor: COLORS.white,
+        backgroundColor: PALETTE.surface,
         borderRadius: 16,
-        padding: 21,
         borderWidth: 1,
-        borderColor: "#EAE5DC",
-    },
-    sectionHeader: {
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        flexWrap: "wrap",
-        gap: 10,
-        marginBottom: 18,
-    },
-    sectionTitle: {
-        fontSize: 19,
-        fontWeight: "800",
-        color: COLORS.dark,
-    },
-    sectionSubtitle: {
-        fontSize: 12,
-        color: COLORS.muted,
-        marginTop: 5,
-    },
-    countText: {
-        color: COLORS.teal,
-        fontWeight: "700",
-        fontSize: 12,
+        borderColor: PALETTE.border,
+        padding: 14,
+        gap: 12,
     },
     searchContainer: {
-        height: 47,
-        borderRadius: 9,
-        borderWidth: 1,
-        borderColor: COLORS.border,
         flexDirection: "row",
         alignItems: "center",
-        paddingHorizontal: 13,
-        gap: 10,
-        backgroundColor: "#FDFCFB",
+        gap: 9,
+        backgroundColor: PALETTE.canvas,
+        borderWidth: 1,
+        borderColor: PALETTE.tealBorder,
+        borderRadius: 12,
+        paddingHorizontal: 12,
     },
     searchInput: {
         flex: 1,
-        color: COLORS.dark,
-        fontSize: 13,
-        outlineStyle: "none",
+        color: PALETTE.dark,
+        fontSize: 13.5,
+        paddingVertical: 10,
+        ...(Platform.OS === "web" ? { outlineStyle: "none" } : {}),
     },
     selectionBar: {
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
         flexWrap: "wrap",
-        gap: 12,
-        marginTop: 18,
-        marginBottom: 17,
+        gap: 8,
     },
     selectAllButton: {
         flexDirection: "row",
         alignItems: "center",
-        gap: 7,
+        gap: 6,
     },
     selectAllText: {
-        color: COLORS.dark,
-        fontSize: 12,
+        color: PALETTE.dark,
+        fontSize: 13,
         fontWeight: "600",
     },
     selectedActions: {
         flexDirection: "row",
         alignItems: "center",
-        flexWrap: "wrap",
-        gap: 13,
+        gap: 10,
     },
     selectedCount: {
-        fontSize: 12,
-        color: COLORS.muted,
+        color: PALETTE.mutedInk,
+        fontSize: 12.5,
         fontWeight: "600",
-    },
-    promoteButton: {
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 5,
-    },
-    promoteText: {
-        color: COLORS.green,
-        fontWeight: "700",
-        fontSize: 12,
     },
     bulkDeleteButton: {
         flexDirection: "row",
         alignItems: "center",
         gap: 5,
+        backgroundColor: PALETTE.accentTint,
+        borderWidth: 1,
+        borderColor: PALETTE.accent,
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 8,
     },
+    deleteText: {
+        color: PALETTE.accent,
+        fontSize: 12,
+        fontWeight: "700",
+    },
+
     memberGrid: {
         flexDirection: "row",
         flexWrap: "wrap",
-        gap: 12,
+        gap: 10,
     },
     memberCard: {
-        backgroundColor: "#FDFCFB",
-        borderRadius: 12,
+        backgroundColor: PALETTE.canvas,
+        borderRadius: 14,
         borderWidth: 1,
-        borderColor: "#EAE5DC",
-        padding: 13,
+        borderColor: PALETTE.border,
+        padding: 12,
+        gap: 10,
     },
     selectedCard: {
-        borderColor: COLORS.teal,
-        backgroundColor: "#F4FAF9",
+        borderColor: PALETTE.teal,
+        backgroundColor: PALETTE.tealTint,
     },
     memberTop: {
         flexDirection: "row",
@@ -928,259 +1734,249 @@ const styles = StyleSheet.create({
         padding: 2,
     },
     avatar: {
-        width: 42,
-        height: 42,
-        borderRadius: 13,
-        backgroundColor: COLORS.lightTeal,
+        width: 38,
+        height: 38,
+        borderRadius: 19,
+        backgroundColor: PALETTE.teal,
         alignItems: "center",
         justifyContent: "center",
     },
+    avatarHead: {
+        backgroundColor: PALETTE.accent,
+    },
     avatarText: {
-        color: COLORS.dark,
-        fontSize: 13,
-        fontWeight: "800",
+        color: PALETTE.canvas,
+        fontSize: 13.5,
+        fontWeight: "700",
     },
     memberInfo: {
         flex: 1,
         minWidth: 0,
     },
     memberName: {
-        color: COLORS.dark,
+        color: PALETTE.dark,
+        fontSize: 14,
         fontWeight: "700",
-        fontSize: 13,
     },
     memberEmail: {
-        color: COLORS.muted,
-        fontSize: 11,
-        marginTop: 4,
-    },
-    iconButton: {
-        width: 33,
-        height: 33,
-        borderRadius: 9,
-        backgroundColor: "#F0EEE9",
-        alignItems: "center",
-        justifyContent: "center",
+        color: PALETTE.mutedInk,
+        fontSize: 12,
     },
     memberBottom: {
         flexDirection: "row",
-        justifyContent: "space-between",
         alignItems: "center",
-        marginTop: 15,
-        paddingTop: 12,
-        borderTopWidth: 1,
-        borderTopColor: "#EEEAE3",
+        justifyContent: "space-between",
+        gap: 8,
     },
     roleBadge: {
         flexDirection: "row",
         alignItems: "center",
         gap: 5,
         paddingHorizontal: 9,
-        paddingVertical: 6,
-        borderRadius: 7,
+        paddingVertical: 4,
+        borderRadius: 999,
     },
     headBadge: {
-        backgroundColor: COLORS.lightGreen,
+        backgroundColor: PALETTE.accent,
     },
     memberBadge: {
-        backgroundColor: "#EFEEE9",
+        backgroundColor: PALETTE.tealTint,
+        borderWidth: 1,
+        borderColor: PALETTE.tealBorder,
     },
     roleText: {
-        fontSize: 10,
+        fontSize: 11.5,
         fontWeight: "700",
     },
     deleteButton: {
         flexDirection: "row",
         alignItems: "center",
-        gap: 5,
-        padding: 5,
+        gap: 4,
+        paddingHorizontal: 8,
+        paddingVertical: 4,
     },
-    deleteText: {
-        fontSize: 11,
-        color: COLORS.coral,
-        fontWeight: "700",
+
+    sectionLoader: {
+        padding: 36,
+        alignItems: "center",
+        gap: 10,
     },
     emptyState: {
+        padding: 28,
         alignItems: "center",
-        paddingVertical: 45,
+        gap: 8,
+    },
+    emptyCardBox: {
+        backgroundColor: PALETTE.surface,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: PALETTE.border,
+        padding: 28,
+        alignItems: "center",
+        gap: 10,
     },
     emptyTitle: {
+        color: PALETTE.dark,
         fontSize: 16,
         fontWeight: "700",
-        color: COLORS.dark,
-        marginTop: 12,
-    },
-    emptySubtitle: {
-        color: COLORS.muted,
-        fontSize: 12,
-        marginTop: 6,
         textAlign: "center",
     },
-    infoBox: {
-        backgroundColor: COLORS.lightTeal,
-        borderRadius: 12,
-        padding: 16,
-        marginTop: 19,
-        flexDirection: "row",
-        alignItems: "flex-start",
-        gap: 11,
-    },
-    infoIcon: {
-        marginTop: 1,
-    },
-    infoTitle: {
+    emptySubtitle: {
+        color: PALETTE.mutedInk,
         fontSize: 13,
-        fontWeight: "800",
-        color: COLORS.dark,
-        marginBottom: 5,
+        textAlign: "center",
+        maxWidth: 340,
     },
-    infoText: {
-        fontSize: 12,
-        color: "#56666A",
-        lineHeight: 19,
+    primaryActionButton: {
+        marginTop: 4,
+        backgroundColor: PALETTE.accent,
+        paddingHorizontal: 18,
+        paddingVertical: 10,
+        borderRadius: 10,
     },
+    primaryActionText: {
+        color: PALETTE.canvas,
+        fontSize: 13,
+        fontWeight: "700",
+    },
+
     modalOverlay: {
         flex: 1,
-        backgroundColor: "rgba(25, 32, 37, 0.55)",
+        backgroundColor: PALETTE.overlay,
         justifyContent: "center",
         alignItems: "center",
-        padding: 15,
+        padding: 16,
     },
     modalContent: {
-        backgroundColor: COLORS.white,
-        padding: 23,
-        borderRadius: 17,
-        maxWidth: 440,
+        backgroundColor: PALETTE.surface,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: PALETTE.border,
+        padding: 20,
+        gap: 12,
     },
     modalHeader: {
         flexDirection: "row",
-        justifyContent: "space-between",
         alignItems: "flex-start",
-        marginBottom: 22,
+        justifyContent: "space-between",
     },
     modalTitle: {
-        fontSize: 20,
-        fontWeight: "800",
-        color: COLORS.dark,
+        color: PALETTE.dark,
+        fontSize: 17,
+        fontWeight: "700",
     },
     modalSubtitle: {
-        fontSize: 12,
-        color: COLORS.muted,
-        marginTop: 5,
-    },
-    closeButton: {
-        padding: 4,
-    },
-    inputLabel: {
-        fontSize: 12,
-        fontWeight: "700",
-        color: COLORS.dark,
-        marginBottom: 8,
-        marginTop: 13,
+        color: PALETTE.mutedInk,
+        fontSize: 12.5,
     },
     inputContainer: {
-        height: 47,
-        borderWidth: 1,
-        borderColor: COLORS.border,
-        borderRadius: 9,
-        paddingHorizontal: 12,
         flexDirection: "row",
         alignItems: "center",
-        gap: 10,
+        gap: 9,
+        backgroundColor: PALETTE.canvas,
+        borderWidth: 1,
+        borderColor: PALETTE.tealBorder,
+        borderRadius: 11,
+        paddingHorizontal: 12,
     },
     modalInput: {
         flex: 1,
-        fontSize: 13,
-        color: COLORS.dark,
-        outlineStyle: "none",
+        color: PALETTE.dark,
+        fontSize: 14,
+        paddingVertical: 10,
+        ...(Platform.OS === "web" ? { outlineStyle: "none" } : {}),
     },
     errorText: {
-        color: "#C45145",
-        fontSize: 12,
-        marginTop: 10,
-    },
-    saveButton: {
-        backgroundColor: COLORS.dark,
-        height: 47,
-        borderRadius: 9,
-        justifyContent: "center",
-        alignItems: "center",
-        marginTop: 23,
-    },
-    saveButtonText: {
-        color: COLORS.white,
-        fontWeight: "700",
-        fontSize: 13,
-    },
-    cancelButton: {
-        height: 43,
-        justifyContent: "center",
-        alignItems: "center",
-        marginTop: 5,
-    },
-    cancelText: {
-        color: COLORS.muted,
-        fontSize: 13,
+        color: PALETTE.accent,
+        fontSize: 12.5,
         fontWeight: "600",
     },
-    confirmContent: {
-        backgroundColor: COLORS.white,
-        borderRadius: 17,
-        padding: 24,
+    saveButton: {
+        backgroundColor: PALETTE.accent,
+        borderRadius: 11,
+        minHeight: 44,
         alignItems: "center",
-        maxWidth: 400,
-    },
-    confirmIcon: {
-        width: 53,
-        height: 53,
-        borderRadius: 16,
-        backgroundColor: COLORS.lightTeal,
         justifyContent: "center",
-        alignItems: "center",
-        marginBottom: 15,
+    },
+    saveButtonText: {
+        color: PALETTE.canvas,
+        fontSize: 14,
+        fontWeight: "700",
+    },
+    disabledOpacity: {
+        opacity: 0.55,
+    },
+
+    roleOptionList: {
+        gap: 8,
+    },
+    roleOptionBtn: {
+        paddingVertical: 10,
+        paddingHorizontal: 14,
+        borderRadius: 10,
+        backgroundColor: PALETTE.canvas,
+        borderWidth: 1,
+        borderColor: PALETTE.border,
+    },
+    roleOptionActive: {
+        backgroundColor: PALETTE.tealTint,
+        borderColor: PALETTE.teal,
+    },
+    roleOptionText: {
+        color: PALETTE.dark,
+        fontSize: 13.5,
+        fontWeight: "600",
+    },
+    roleOptionTextActive: {
+        fontWeight: "700",
+    },
+
+    confirmContent: {
+        backgroundColor: PALETTE.surface,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: PALETTE.border,
+        padding: 20,
+        gap: 10,
     },
     confirmTitle: {
-        color: COLORS.dark,
-        fontSize: 18,
-        fontWeight: "800",
-        textAlign: "center",
+        color: PALETTE.dark,
+        fontSize: 17,
+        fontWeight: "700",
     },
     confirmDescription: {
-        color: COLORS.muted,
-        fontSize: 12,
+        color: PALETTE.mutedInk,
+        fontSize: 13,
         lineHeight: 19,
-        textAlign: "center",
-        marginTop: 9,
     },
     confirmActions: {
         flexDirection: "row",
-        width: "100%",
         gap: 10,
-        marginTop: 23,
+        marginTop: 6,
     },
     confirmCancel: {
         flex: 1,
-        height: 44,
-        borderRadius: 9,
-        backgroundColor: "#F0EEE9",
-        justifyContent: "center",
+        minHeight: 42,
+        borderRadius: 10,
+        backgroundColor: PALETTE.darkTint,
         alignItems: "center",
+        justifyContent: "center",
+    },
+    cancelText: {
+        color: PALETTE.dark,
+        fontSize: 13,
+        fontWeight: "700",
     },
     confirmButton: {
         flex: 1,
-        height: 44,
-        borderRadius: 9,
-        justifyContent: "center",
+        minHeight: 42,
+        borderRadius: 10,
+        backgroundColor: PALETTE.accent,
         alignItems: "center",
-    },
-    confirmDelete: {
-        backgroundColor: COLORS.coral,
-    },
-    confirmTransfer: {
-        backgroundColor: COLORS.green,
+        justifyContent: "center",
     },
     confirmButtonText: {
-        color: COLORS.white,
+        color: PALETTE.canvas,
         fontSize: 13,
         fontWeight: "700",
     },

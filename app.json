@@ -38,5 +38,16 @@
       "typedRoutes": true,
       "reactCompiler": true
     }
+  },
+  "ios": {
+    "infoPlist": {
+      "NSLocationWhenInUseUsageDescription": "We use your location for live location tracking."
+    }
+  },
+  "android": {
+    "permissions": [
+      "ACCESS_FINE_LOCATION",
+      "ACCESS_COARSE_LOCATION"
+    ]
   }
 }

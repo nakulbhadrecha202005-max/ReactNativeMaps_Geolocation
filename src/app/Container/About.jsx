@@ -7,3 +7,7 @@ export default function About() {
     </View>
   );
 }
+
+// Destination.jsx pickup location
+// Address_Pickup.jsx is for searching starting and searching location
+

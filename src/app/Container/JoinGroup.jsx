@@ -1,147 +1,300 @@
-import React, { useState, useEffect } from "react";
+import { Feather, Ionicons } from "@expo/vector-icons";
+import { useRouter } from "expo-router";
+import { onAuthStateChanged } from "firebase/auth";
 import {
-    View,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    StyleSheet,
+    collection,
+    collectionGroup,
+    doc,
+    getDoc,
+    getDocs,
+    increment,
+    query,
+    runTransaction,
+    serverTimestamp,
+    setDoc,
+    updateDoc,
+    where,
+} from "firebase/firestore";
+import { useCallback, useEffect, useState } from "react";
+import {
     ActivityIndicator,
     Alert,
     Image,
-    FlatList,
+    Modal,
+    Platform,
     ScrollView,
+    StyleSheet,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View,
     useWindowDimensions,
 } from "react-native";
-import { Feather, Ionicons } from "@expo/vector-icons";
-import {
-    doc,
-    getDoc,
-    collection,
-    getDocs,
-    runTransaction,
-    increment,
-    serverTimestamp,
-} from "firebase/firestore";
 import { auth, db } from "../context/firebase";
 
 const PALETTE = {
-    canvas: "#E6DFD1",
-    containerBg: "#EFE9DC",
-    containerBorder: "#DDD3C2",
-    surface: "#F6F1E7",
-    surfaceAlt: "#E5DDD0",
-    inputBg: "#FAF7F2",
-    border: "#D8CEBD",
-    ink: "#23201C",
-    inkMuted: "#655F56",
-    accent: "#C96442",
-    accentSoft: "#EEDAD1",
-    badgeBg: "#E2D9C9",
-    error: "#B84237",
+    accent: "#FF5722", // Primary action, Head badge, active highlights
+    dark: "#303841", // Header bars, primary ink, strong structure
+    teal: "#76ABAE", // Geo-map accents, email/metadata, secondary pills
+    canvas: "#EFE8DD", // Warm parchment background
+    surface: "#F7F3EC",
+    surfaceTint: "rgba(118, 171, 174, 0.14)",
+    accentTint: "rgba(255, 87, 34, 0.11)",
+    darkTint: "rgba(48, 56, 65, 0.06)",
+    border: "rgba(48, 56, 65, 0.14)",
+    tealBorder: "rgba(118, 171, 174, 0.45)",
+    mutedInk: "rgba(48, 56, 65, 0.68)",
+    overlay: "rgba(48, 56, 65, 0.56)",
 };
 
+const ROLE_OPTIONS = ["Member", "Co-Admin", "Guardian"];
+
 export default function JoinGroup({ onJoined }) {
+    const router = useRouter();
+    const [currentUser, setCurrentUser] = useState(null);
+    const [authLoading, setAuthLoading] = useState(true);
+
+    // Join by secret key
     const [secretKey, setSecretKey] = useState("");
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
+    const [feedback, setFeedback] = useState(null);
 
-    // Merged Family_Member_seeGroups state
-    const [group, setGroup] = useState(null);
-    const [members, setMembers] = useState([]);
-    const [groupLoading, setGroupLoading] = useState(true);
+    // Groups & members
+    const [joinedGroups, setJoinedGroups] = useState([]);
+    const [groupsLoading, setGroupsLoading] = useState(true);
+    const [groupsError, setGroupsError] = useState("");
+    const [collapsedGroupIds, setCollapsedGroupIds] = useState({});
+
+    // Leave modal
+    const [leavingGroupId, setLeavingGroupId] = useState(null);
+    const [confirmLeaveGroup, setConfirmLeaveGroup] = useState(null);
+
+    // WhatsApp-style icon-triggered Edit Group Name
+    const [editingGroupId, setEditingGroupId] = useState(null);
+    const [draftGroupName, setDraftGroupName] = useState("");
+    const [savingGroupName, setSavingGroupName] = useState(false);
+
+    // Head-only: Add member by email modal
+    const [addMemberGroup, setAddMemberGroup] = useState(null);
+    const [newMemberEmail, setNewMemberEmail] = useState("");
+    const [addingMember, setAddingMember] = useState(false);
+
+    // Head-only: Role picker modal
+    const [roleTarget, setRoleTarget] = useState(null); // { groupId, member }
+    const [updatingRole, setUpdatingRole] = useState(false);
 
     const { width } = useWindowDimensions();
     const isMobile = width < 600;
     const isSideBySide = width >= 860;
 
+    const fetchJoinedGroups = useCallback(async (uid) => {
+        const targetUid = uid || auth.currentUser?.uid;
+        if (!targetUid) {
+            setJoinedGroups([]);
+            setGroupsLoading(false);
+            return;
+        }
 
-    // Firebase Group Document ID   
-    const groupId = secretKey;
-
-    useEffect(() => {
-        fetchGroupData();
-    }, []);
-
-    const fetchGroupData = async (targetGroupId) => {
         try {
-            const id = targetGroupId?.trim();
-            if (!id) {
-                setError("Please enter a valid group ID.");
-                return;
-            }
-            setGroupLoading(true);
+            setGroupsLoading(true);
+            setGroupsError("");
 
-            // STEP 1: Fetch Group Details
-            const groupRef = doc(db, "groups", groupId);
-            const groupSnap = await getDoc(groupRef);
+            const groupMap = new Map();
 
-            if (groupSnap.exists()) {
-                setGroup({
-                    id: groupSnap.id,
-                    ...groupSnap.data(),
+            try {
+                const membershipQuery = query(
+                    collectionGroup(db, "members"),
+                    where("uid", "==", targetUid)
+                );
+                const membershipSnap = await getDocs(membershipQuery);
+
+                membershipSnap.docs.forEach((memberDoc) => {
+                    const groupRef = memberDoc.ref.parent.parent;
+                    if (groupRef && !groupMap.has(groupRef.id)) {
+                        groupMap.set(groupRef.id, {
+                            groupRef,
+                            myMembership: memberDoc.data(),
+                        });
+                    }
                 });
+            } catch (queryErr) {
+                const userSnap = await getDoc(doc(db, "users", targetUid));
+                const userData = userSnap.exists() ? userSnap.data() : {};
+                const fallbackIds = Array.from(
+                    new Set([
+                        ...(Array.isArray(userData.joinedGroupIds)
+                            ? userData.joinedGroupIds
+                            : []),
+                        ...(userData.familyId ? [userData.familyId] : []),
+                    ])
+                );
+
+                for (const groupId of fallbackIds) {
+                    const groupRef = doc(db, "groups", groupId);
+                    const memberSnap = await getDoc(
+                        doc(db, "groups", groupId, "members", targetUid)
+                    );
+                    groupMap.set(groupId, {
+                        groupRef,
+                        myMembership: memberSnap.exists()
+                            ? memberSnap.data()
+                            : { role: "Member" },
+                    });
+                }
+
+                if (
+                    groupMap.size === 0 &&
+                    queryErr.code === "failed-precondition"
+                ) {
+                    throw queryErr;
+                }
             }
 
-            // STEP 2: Fetch Group Members
-            const membersRef = collection(db, "groups", groupId, "members");
-            const membersSnap = await getDocs(membersRef);
+            const headQuery = query(
+                collection(db, "groups"),
+                where("headUid", "==", targetUid)
+            );
+            const headSnap = await getDocs(headQuery);
+            headSnap.docs.forEach((headDoc) => {
+                if (!groupMap.has(headDoc.id)) {
+                    groupMap.set(headDoc.id, {
+                        groupRef: headDoc.ref,
+                        myMembership: { role: "Head" },
+                    });
+                }
+            });
 
-            // STEP 3: Fetch Each Member Profile
-            const membersList = await Promise.all(
-                membersSnap.docs.map(async (memberDoc) => {
-                    const uid = memberDoc.id;
+            const loadedGroups = await Promise.all(
+                Array.from(groupMap.values()).map(
+                    async ({ groupRef, myMembership }) => {
+                        const groupSnap = await getDoc(groupRef);
+                        if (!groupSnap.exists()) return null;
 
-                    const userRef = doc(db, "users", uid);
-                    const userSnap = await getDoc(userRef);
+                        const membersSnap = await getDocs(
+                            collection(db, "groups", groupRef.id, "members")
+                        );
 
-                    return {
-                        id: uid,
-                        ...memberDoc.data(),
-                        ...(userSnap.exists() ? userSnap.data() : {}),
-                    };
-                })
+                        const membersList = await Promise.all(
+                            membersSnap.docs.map(async (memberDoc) => {
+                                const memberData = memberDoc.data();
+                                const memberUid =
+                                    memberData?.uid || memberDoc.id;
+                                let userData = {};
+
+                                try {
+                                    const userSnap = await getDoc(
+                                        doc(db, "users", memberUid)
+                                    );
+                                    if (userSnap.exists()) {
+                                        userData = userSnap.data();
+                                    }
+                                } catch {
+                                    // Keep member doc data if profile is restricted.
+                                }
+
+                                return {
+                                    id: memberDoc.id,
+                                    uid: memberUid,
+                                    name:
+                                        memberData.name ||
+                                        userData.name ||
+                                        "Family Member",
+                                    email:
+                                        memberData.email ||
+                                        userData.email ||
+                                        "",
+                                    photoURL:
+                                        memberData.photoURL ||
+                                        userData.photoURL ||
+                                        "",
+                                    role: memberData.role || "Member",
+                                    joinedAt: memberData.joinedAt || null,
+                                };
+                            })
+                        );
+
+                        return {
+                            id: groupSnap.id,
+                            ...groupSnap.data(),
+                            myRole:
+                                groupSnap.data()?.headUid === targetUid
+                                    ? "Head"
+                                    : myMembership?.role || "Member",
+                            joinedAtSeconds:
+                                myMembership?.joinedAt?.seconds ||
+                                groupSnap.data()?.createdAt?.seconds ||
+                                0,
+                            members: membersList,
+                        };
+                    }
+                )
             );
 
-            setMembers(membersList);
+            setJoinedGroups(
+                loadedGroups
+                    .filter(Boolean)
+                    .sort((a, b) => b.joinedAtSeconds - a.joinedAtSeconds)
+            );
         } catch (err) {
-            console.log("Firebase Error:", err.message);
+            console.log("Fetch joined groups error:", err);
+            setGroupsError(
+                err.code === "permission-denied"
+                    ? "Permission denied while loading your groups."
+                    : err.code === "failed-precondition"
+                        ? "Firestore collectionGroup index is required for members(uid)."
+                        : "Unable to load your family groups. Please try again."
+            );
         } finally {
-            setGroupLoading(false);
+            setGroupsLoading(false);
         }
-    };
+    }, []);
+
+    useEffect(() => {
+        const unsubscribe = onAuthStateChanged(auth, (user) => {
+            setCurrentUser(user || null);
+            setAuthLoading(false);
+
+            if (user) {
+                fetchJoinedGroups(user.uid);
+            } else {
+                setJoinedGroups([]);
+                setGroupsLoading(false);
+            }
+        });
+
+        return unsubscribe;
+    }, [fetchJoinedGroups]);
 
     const handleJoinGroup = async () => {
         setError("");
+        setFeedback(null);
 
-        const user = auth.currentUser;
-
+        const user = auth.currentUser || currentUser;
         if (!user) {
             setError("Please login before joining a family group.");
             return;
         }
 
-        const invitationId = secretKey.trim();
-
-        if (!invitationId) {
+        const targetGroupId = secretKey.trim();
+        if (!targetGroupId) {
             setError("Please enter your invitation key.");
             return;
         }
 
         try {
             setLoading(true);
-
-            const targetGroupId = secretKey.trim();
             const groupRef = doc(db, "groups", targetGroupId);
 
             await runTransaction(db, async (transaction) => {
                 const groupSnap = await transaction.get(groupRef);
-
                 if (!groupSnap.exists()) {
-                    throw new Error("Invalid Group ID. Group document not found.");
+                    throw new Error(
+                        "Invalid Group ID. Group document not found."
+                    );
                 }
 
                 const groupData = groupSnap.data();
-
                 const memberRef = doc(
                     db,
                     "groups",
@@ -149,13 +302,11 @@ export default function JoinGroup({ onJoined }) {
                     "members",
                     user.uid
                 );
-
                 const memberSnap = await transaction.get(memberRef);
 
                 if (memberSnap.exists()) {
                     throw new Error("You have already joined this group.");
                 }
-
                 if (groupData.headUid === user.uid) {
                     throw new Error("You are already the Group Head.");
                 }
@@ -179,30 +330,25 @@ export default function JoinGroup({ onJoined }) {
             });
 
             setSecretKey("");
-            fetchGroupData();
+            await fetchJoinedGroups(user.uid);
+            setFeedback({
+                type: "success",
+                text: "You joined the family circle.",
+            });
 
-            Alert.alert(
-                "Successfully Joined!",
-                "You are now a member of the family group.",
-                [
-                    {
-                        text: "Continue",
-                        onPress: () => {
-                            if (onJoined) {
-                                onJoined();
-                            }
-                        },
-                    },
-                ]
-            );
+            if (Platform.OS !== "web") {
+                Alert.alert(
+                    "Successfully Joined!",
+                    "You are now a member of the family group.",
+                    [{ text: "Continue", onPress: () => onJoined?.() }]
+                );
+            } else {
+                onJoined?.();
+            }
         } catch (err) {
-            console.log("JOIN GROUP ERROR:", err);
-            console.log("ERROR CODE:", err.code);
-            console.log("ERROR MESSAGE:", err.message);
-
             setError(
                 err.code === "permission-denied"
-                    ? "Permission denied. Check your Firestore security rules."
+                    ? "Permission denied. Check Firestore security rules."
                     : err.message || "Unable to join group."
             );
         } finally {
@@ -210,42 +356,330 @@ export default function JoinGroup({ onJoined }) {
         }
     };
 
-    const renderMemberItem = ({ item }) => (
-        <View style={styles.memberCard}>
-            {item.photoURL ? (
-                <Image source={{ uri: item.photoURL }} style={styles.avatar} />
-            ) : (
-                <View style={styles.avatarPlaceholder}>
-                    <Text style={styles.avatarInitial}>
-                        {item.name?.charAt(0)?.toUpperCase() || "?"}
+    // Head-only: Save edited group name (triggered by pencil icon)
+    const handleSaveGroupName = async (groupId) => {
+        const trimmed = draftGroupName.trim();
+        if (!trimmed) {
+            setEditingGroupId(null);
+            return;
+        }
+
+        try {
+            setSavingGroupName(true);
+            await updateDoc(doc(db, "groups", groupId), {
+                groupName: trimmed,
+                updatedAt: serverTimestamp(),
+            });
+
+            setJoinedGroups((prev) =>
+                prev.map((g) =>
+                    g.id === groupId ? { ...g, groupName: trimmed } : g
+                )
+            );
+            setEditingGroupId(null);
+            setFeedback({ type: "success", text: "Group name updated." });
+        } catch (err) {
+            setFeedback({
+                type: "error",
+                text: err.message || "Could not update group name.",
+            });
+        } finally {
+            setSavingGroupName(false);
+        }
+    };
+
+    // Head-only: Add member by email
+    const handleAddMemberByEmail = async () => {
+        if (!addMemberGroup) return;
+        const email = newMemberEmail.trim().toLowerCase();
+        if (!email || !email.includes("@")) {
+            setFeedback({ type: "error", text: "Enter a valid email address." });
+            return;
+        }
+
+        try {
+            setAddingMember(true);
+            // Lookup existing user by email to match uid/name/photoURL
+            const userQuery = query(
+                collection(db, "users"),
+                where("email", "==", email)
+            );
+            const userSnap = await getDocs(userQuery);
+
+            const foundDoc = userSnap.docs[0];
+            const foundData = foundDoc ? foundDoc.data() : {};
+            const memberUid = foundDoc
+                ? foundDoc.id
+                : email.replace(/[^a-z0-9]/g, "_");
+            const fallbackName = email.split("@")[0];
+
+            const memberRef = doc(
+                db,
+                "groups",
+                addMemberGroup.id,
+                "members",
+                memberUid
+            );
+
+            await setDoc(memberRef, {
+                email,
+                joinedAt: serverTimestamp(),
+                name: foundData.name || fallbackName,
+                photoURL: foundData.photoURL || "",
+                role: "Member",
+                uid: memberUid,
+            });
+
+            await updateDoc(doc(db, "groups", addMemberGroup.id), {
+                memberCount: increment(1),
+                updatedAt: serverTimestamp(),
+            });
+
+            setNewMemberEmail("");
+            setAddMemberGroup(null);
+            await fetchJoinedGroups(currentUser?.uid);
+            setFeedback({
+                type: "success",
+                text: `${email} added to ${addMemberGroup.groupName || "group"}.`,
+            });
+        } catch (err) {
+            setFeedback({
+                type: "error",
+                text: err.message || "Unable to add member.",
+            });
+        } finally {
+            setAddingMember(false);
+        }
+    };
+
+    // Head-only: Update member role (Member <-> Co-Admin / Guardian)
+    const handleUpdateMemberRole = async (newRole) => {
+        if (!roleTarget) return;
+        const { groupId, member } = roleTarget;
+
+        try {
+            setUpdatingRole(true);
+            await updateDoc(
+                doc(db, "groups", groupId, "members", member.id),
+                { role: newRole }
+            );
+
+            setJoinedGroups((prev) =>
+                prev.map((g) => {
+                    if (g.id !== groupId) return g;
+                    return {
+                        ...g,
+                        members: g.members.map((m) =>
+                            m.id === member.id ? { ...m, role: newRole } : m
+                        ),
+                    };
+                })
+            );
+
+            setRoleTarget(null);
+            setFeedback({
+                type: "success",
+                text: `${member.name}'s role updated to ${newRole}.`,
+            });
+        } catch (err) {
+            setFeedback({
+                type: "error",
+                text: err.message || "Could not update role.",
+            });
+        } finally {
+            setUpdatingRole(false);
+        }
+    };
+
+    const executeLeaveGroup = async (group) => {
+        const user = auth.currentUser || currentUser;
+        if (!user || !group?.id) return;
+
+        try {
+            setLeavingGroupId(group.id);
+            setFeedback(null);
+            setConfirmLeaveGroup(null);
+
+            const groupRef = doc(db, "groups", group.id);
+            const memberRef = doc(
+                db,
+                "groups",
+                group.id,
+                "members",
+                user.uid
+            );
+            const userRef = doc(db, "users", user.uid);
+
+            await runTransaction(db, async (transaction) => {
+                const groupSnap = await transaction.get(groupRef);
+                const memberSnap = await transaction.get(memberRef);
+
+                let userSnap = null;
+                try {
+                    userSnap = await transaction.get(userRef);
+                } catch {
+                    userSnap = null;
+                }
+
+                if (memberSnap.exists()) transaction.delete(memberRef);
+
+                if (groupSnap.exists()) {
+                    const currentCount = groupSnap.data()?.memberCount || 0;
+                    transaction.update(groupRef, {
+                        memberCount: Math.max(0, currentCount - 1),
+                        updatedAt: serverTimestamp(),
+                    });
+                }
+
+                if (
+                    userSnap?.exists() &&
+                    userSnap.data()?.familyId === group.id
+                ) {
+                    transaction.update(userRef, { familyId: null });
+                }
+            });
+
+            setJoinedGroups((prev) => prev.filter((item) => item.id !== group.id));
+            setFeedback({
+                type: "success",
+                text: `You left "${group.groupName || "Family Group"}".`,
+            });
+        } catch (err) {
+            setFeedback({
+                type: "error",
+                text:
+                    err.code === "permission-denied"
+                        ? "Permission denied while leaving this group."
+                        : err.message || "Unable to leave group.",
+            });
+        } finally {
+            setLeavingGroupId(null);
+        }
+    };
+
+    const promptLeaveGroup = (group) => {
+        if (Platform.OS === "web") {
+            setConfirmLeaveGroup(group);
+            return;
+        }
+
+        Alert.alert(
+            "Leave Family Group?",
+            `Leave "${group.groupName || "this group"}"?`,
+            [
+                { text: "Cancel", style: "cancel" },
+                {
+                    text: "Leave",
+                    style: "destructive",
+                    onPress: () => executeLeaveGroup(group),
+                },
+            ]
+        );
+    };
+
+    const toggleGroupMembers = (groupId) => {
+        setCollapsedGroupIds((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+    };
+
+    const renderMemberItem = (group, item, isLast) => {
+        const isMemberHead = (item.role || "").toLowerCase() === "head";
+        const amIHead = (group.myRole || "").toLowerCase() === "head";
+        const canChangeRole = amIHead && !isMemberHead;
+
+        return (
+            <View
+                key={item.id}
+                style={[styles.memberRow, isLast && styles.memberRowLast]}
+            >
+                {item.photoURL ? (
+                    <Image
+                        source={{ uri: item.photoURL }}
+                        style={styles.avatar}
+                    />
+                ) : (
+                    <View
+                        style={[
+                            styles.avatarPlaceholder,
+                            isMemberHead && styles.avatarHead,
+                        ]}
+                    >
+                        <Text
+                            style={[
+                                styles.avatarInitial,
+                                isMemberHead && styles.avatarHeadText,
+                            ]}
+                        >
+                            {item.name?.charAt(0)?.toUpperCase() || "?"}
+                        </Text>
+                    </View>
+                )}
+
+                <View style={styles.memberInfo}>
+                    <Text style={styles.memberName} numberOfLines={1}>
+                        {item.name || "Unknown"}
                     </Text>
+                    <View style={styles.emailRow}>
+                        <Feather
+                            name="mail"
+                            size={12}
+                            color={PALETTE.teal}
+                        />
+                        <Text style={styles.memberEmail} numberOfLines={1}>
+                            {item.email || "No email"}
+                        </Text>
+                    </View>
                 </View>
-            )}
 
-            <View style={styles.memberInfo}>
-                <Text style={styles.memberName} numberOfLines={1}>
-                    {item.name || "Unknown"}
-                </Text>
-
-                <View style={styles.subRow}>
-                    <Feather name="mail" size={13} color={PALETTE.inkMuted} />
-                    <Text style={styles.memberEmail} numberOfLines={1}>
-                        {item.email}
+                <TouchableOpacity
+                    disabled={!canChangeRole}
+                    onPress={() =>
+                        setRoleTarget({ groupId: group.id, member: item })
+                    }
+                    style={[
+                        styles.roleBadge,
+                        isMemberHead
+                            ? styles.roleHeadBadge
+                            : styles.roleMemberBadge,
+                    ]}
+                    activeOpacity={0.75}
+                >
+                    <Text
+                        style={[
+                            styles.roleText,
+                            isMemberHead
+                                ? styles.roleHeadText
+                                : styles.roleMemberText,
+                        ]}
+                    >
+                        {item.role || "Member"}
                     </Text>
-                </View>
-
-                <View style={styles.roleBadge}>
-                    <Text style={styles.roleText}>{item.role || "Member"}</Text>
-                </View>
+                    {canChangeRole && (
+                        <Feather
+                            name="chevron-down"
+                            size={11}
+                            color={PALETTE.dark}
+                        />
+                    )}
+                </TouchableOpacity>
             </View>
-        </View>
-    );
+        );
+    };
+
+    if (authLoading) {
+        return (
+            <View style={styles.centerState}>
+                <ActivityIndicator size="large" color={PALETTE.accent} />
+                <Text style={styles.loadingText}>Checking session...</Text>
+            </View>
+        );
+    }
 
     return (
         <ScrollView
             style={styles.outer}
             contentContainerStyle={styles.outerContent}
             showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
         >
             <View
                 style={[
@@ -253,578 +687,1023 @@ export default function JoinGroup({ onJoined }) {
                     isSideBySide ? styles.shellRow : styles.shellColumn,
                 ]}
             >
-                {/* LEFT COLUMN: INSERT SECRET KEY */}
+                {/* LEFT PANE: JOIN CIRCLE */}
                 <View
                     style={[
-                        styles.joinCard,
+                        styles.cardShell,
                         isSideBySide ? styles.leftPane : styles.fullPane,
-                        { padding: isMobile ? 20 : 26 },
                     ]}
                 >
-                    <View style={styles.iconContainer}>
-                        <Ionicons
-                            name="people-outline"
-                            size={24}
-                            color={PALETTE.accent}
-                        />
-                    </View>
-
-                    <Text style={styles.eyebrow}>JOIN YOUR FAMILY</Text>
-
-                    <Text style={styles.joinTitle}>Enter your invitation key</Text>
-
-                    <Text style={styles.description}>
-                        Ask your Family Group Head for the secret invitation key
-                        to join their private group.
-                    </Text>
-
-                    <Text style={styles.label}>INVITATION / SECRET KEY</Text>
-
-                    <View style={styles.inputContainer}>
-                        <Feather name="key" size={17} color={PALETTE.inkMuted} />
-
-                        <TextInput
-                            value={secretKey}
-                            onChangeText={(value) => {
-                                setSecretKey(value);
-                                setError("");
-                            }}
-                            placeholder="Enter your secret key"
-                            placeholderTextColor="#8B847A"
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            style={styles.input}
-                            editable={!loading}
-                        />
-                    </View>
-
-                    {error ? <Text style={styles.errorText}>{error}</Text> : null}
-
-                    <TouchableOpacity
-                        style={[styles.button, loading && styles.disabledButton]}
-                        onPress={handleJoinGroup}
-                        disabled={loading}
-                        activeOpacity={0.82}
-                    >
-                        {loading ? (
-                            <ActivityIndicator color={PALETTE.surface} />
-                        ) : (
-                            <>
-                                <Text style={styles.buttonText}>
-                                    Join Family Group
-                                </Text>
-                                <Feather
-                                    name="arrow-right"
-                                    size={17}
-                                    color={PALETTE.surface}
+                    <View style={styles.topDarkBar}>
+                        <View style={styles.topBarLeft}>
+                            <View style={styles.geoPinAvatar}>
+                                <Ionicons
+                                    name="location-outline"
+                                    size={18}
+                                    color={PALETTE.canvas}
                                 />
-                            </>
-                        )}
-                    </TouchableOpacity>
+                            </View>
+                            <View>
+                                <Text style={styles.topBarTitle}>
+                                    Geo Family
+                                </Text>
+                                <Text style={styles.topBarSubtitle}>
+                                    {joinedGroups.length} active circles
+                                </Text>
+                            </View>
+                        </View>
+                    </View>
 
-                    <View style={styles.infoContainer}>
-                        <Feather
-                            name="shield"
-                            size={15}
-                            color={PALETTE.accent}
-                        />
-                        <Text style={styles.infoText}>
-                            You will join as a Family Member. Your Group Head
-                            manages the group.
+                    <View
+                        style={[
+                            styles.joinBody,
+                            { padding: isMobile ? 16 : 20 },
+                        ]}
+                    >
+                        <Text style={styles.eyebrow}>JOIN WITH KEY</Text>
+                        <Text style={styles.joinTitle}>
+                            Connect to a circle
                         </Text>
+
+                        <View style={styles.inputBar}>
+                            <Feather
+                                name="key"
+                                size={15}
+                                color={PALETTE.teal}
+                            />
+                            <TextInput
+                                value={secretKey}
+                                onChangeText={(val) => {
+                                    setSecretKey(val);
+                                    setError("");
+                                }}
+                                placeholder="Paste secret key..."
+                                placeholderTextColor={PALETTE.mutedInk}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                style={styles.input}
+                                editable={!loading}
+                            />
+                            <TouchableOpacity
+                                style={[
+                                    styles.sendCircleBtn,
+                                    loading && styles.disabledButton,
+                                ]}
+                                onPress={handleJoinGroup}
+                                disabled={loading}
+                                activeOpacity={0.85}
+                            >
+                                {loading ? (
+                                    <ActivityIndicator
+                                        size="small"
+                                        color={PALETTE.canvas}
+                                    />
+                                ) : (
+                                    <Feather
+                                        name="arrow-right"
+                                        size={17}
+                                        color={PALETTE.canvas}
+                                    />
+                                )}
+                            </TouchableOpacity>
+                        </View>
+
+                        {error ? (
+                            <Text style={styles.errorText}>{error}</Text>
+                        ) : null}
+
+                        <View style={styles.hintStrip}>
+                            <Feather
+                                name="info"
+                                size={13}
+                                color={PALETTE.teal}
+                            />
+                            <Text style={styles.hintText}>
+                                Heads can add members by email and tap any role
+                                pill to update roles.
+                            </Text>
+                        </View>
                     </View>
                 </View>
 
-                {/* RIGHT COLUMN: DISPLAY GROUP + MEMBERS */}
+                {/* RIGHT PANE: WHATSAPP-STYLE CIRCLES & MEMBERS */}
                 <View
                     style={[
-
+                        styles.cardShell,
                         isSideBySide ? styles.rightPane : styles.fullPane,
                     ]}
                 >
-                    {groupLoading ? (
-                        <View style={styles.loaderCard}>
-                            <ActivityIndicator
-                                size="large"
-                                color={PALETTE.accent}
-                            />
-                            <Text style={styles.loadingText}>
-                                Loading group...
-                            </Text>
-                        </View>
-                    ) : (
-                        <>
-                            {group && (
-                                <View style={styles.groupCard}>
-                                    <View style={styles.groupHeaderRow}>
-                                        <View style={styles.groupIconBadge}>
-                                            <Feather
-                                                name="users"
-                                                size={17}
-                                                color={PALETTE.accent}
-                                            />
-                                        </View>
-                                        <Text style={styles.groupEyebrow}>
-                                            FAMILY CIRCLE
-                                        </Text>
-                                    </View>
-
-                                    <Text style={styles.groupTitle}>
-                                        {group.groupName}
-                                    </Text>
-
-                                    <View style={styles.divider} />
-
-                                    <View style={styles.metaRow}>
-                                        <Feather
-                                            name="award"
-                                            size={15}
-                                            color={PALETTE.inkMuted}
-                                        />
-                                        <Text style={styles.metaLabel}>
-                                            Group Head
-                                        </Text>
-                                        <Text style={styles.metaValue}>
-                                            {group.headName}
-                                        </Text>
-                                    </View>
-
-                                    <View style={styles.metaRow}>
-                                        <Feather
-                                            name="mail"
-                                            size={15}
-                                            color={PALETTE.inkMuted}
-                                        />
-                                        <Text style={styles.metaLabel}>
-                                            Email
-                                        </Text>
-                                        <Text
-                                            style={styles.metaValue}
-                                            numberOfLines={1}
-                                        >
-                                            {group.headEmail}
-                                        </Text>
-                                    </View>
-
-                                    <View style={styles.metaRow}>
-                                        <Feather
-                                            name="user-check"
-                                            size={15}
-                                            color={PALETTE.inkMuted}
-                                        />
-                                        <Text style={styles.metaLabel}>
-                                            Members
-                                        </Text>
-                                        <Text style={styles.metaValue}>
-                                            {group.memberCount === "Member" && (
-                                                <Text>{group.memberCount}</Text>
-                                            )}
-                                        </Text>
-                                    </View>
-                                </View>
-                            )}
-
-                            <View style={styles.sectionHeader} >
-                                <Text style={styles.heading}>
-                                    Family Members
+                    <View style={styles.topDarkBar}>
+                        <View style={styles.topBarLeft}>
+                            <Text style={styles.topBarTitle}>Circles</Text>
+                            <View style={styles.countBadge}>
+                                <Text style={styles.countBadgeText}>
+                                    {joinedGroups.length}
                                 </Text>
-                                <View style={styles.countPill}>
-                                    <Text style={styles.countText}>
-                                        {members.length}
-                                    </Text>
-                                </View>
                             </View>
+                        </View>
 
-                            <FlatList
-                                data={members}
-                                keyExtractor={(item) => item.id}
-                                renderItem={renderMemberItem}
-                                scrollEnabled={false}
-                                contentContainerStyle={styles.listContent}
-                                ListEmptyComponent={
-                                    <View style={styles.emptyCard}>
-                                        <Feather
-                                            name="inbox"
-                                            size={17}
-                                            color={PALETTE.inkMuted}
-                                        />
-                                        <Text style={styles.emptyText}>
-                                            No members found.
-                                        </Text>
-                                    </View>
+                        {currentUser ? (
+                            <TouchableOpacity
+                                onPress={() =>
+                                    fetchJoinedGroups(currentUser.uid)
                                 }
-                            />
-                        </>
-                    )}
+                                disabled={groupsLoading}
+                                style={styles.syncBtn}
+                            >
+                                <Feather
+                                    name="refresh-cw"
+                                    size={13}
+                                    color={PALETTE.canvas}
+                                />
+                            </TouchableOpacity>
+                        ) : null}
+                    </View>
+
+                    <View style={styles.paneBody}>
+                        {feedback ? (
+                            <View
+                                style={[
+                                    styles.feedbackBanner,
+                                    feedback.type === "error"
+                                        ? styles.feedbackError
+                                        : styles.feedbackSuccess,
+                                ]}
+                            >
+                                <Text style={styles.feedbackText}>
+                                    {feedback.text}
+                                </Text>
+                            </View>
+                        ) : null}
+
+                        {!currentUser ? (
+                            <View style={styles.emptyCard}>
+                                <Feather
+                                    name="lock"
+                                    size={20}
+                                    color={PALETTE.teal}
+                                />
+                                <Text style={styles.emptyTitle}>
+                                    Sign in to view circles
+                                </Text>
+                                <TouchableOpacity
+                                    style={styles.primaryBtn}
+                                    onPress={() =>
+                                        router.push("/Container/Login")
+                                    }
+                                >
+                                    <Text style={styles.primaryBtnText}>
+                                        Login
+                                    </Text>
+                                </TouchableOpacity>
+                            </View>
+                        ) : groupsLoading ? (
+                            <View style={styles.emptyCard}>
+                                <ActivityIndicator color={PALETTE.accent} />
+                                <Text style={styles.loadingText}>
+                                    Syncing circles...
+                                </Text>
+                            </View>
+                        ) : groupsError ? (
+                            <View style={styles.emptyCard}>
+                                <Text style={styles.emptyTitle}>
+                                    {groupsError}
+                                </Text>
+                                <TouchableOpacity
+                                    style={styles.primaryBtn}
+                                    onPress={() =>
+                                        fetchJoinedGroups(currentUser?.uid)
+                                    }
+                                >
+                                    <Text style={styles.primaryBtnText}>
+                                        Retry
+                                    </Text>
+                                </TouchableOpacity>
+                            </View>
+                        ) : joinedGroups.length === 0 ? (
+                            <View style={styles.emptyCard}>
+                                <Feather
+                                    name="map-pin"
+                                    size={22}
+                                    color={PALETTE.teal}
+                                />
+                                <Text style={styles.emptyTitle}>
+                                    No circles joined yet
+                                </Text>
+                            </View>
+                        ) : (
+                            <View style={styles.groupList}>
+                                {joinedGroups.map((group) => {
+                                    const isHead =
+                                        (group.myRole || "").toLowerCase() ===
+                                        "head";
+                                    const isCollapsed =
+                                        !!collapsedGroupIds[group.id];
+                                    const isEditing =
+                                        editingGroupId === group.id;
+                                    const isLeaving =
+                                        leavingGroupId === group.id;
+
+                                    return (
+                                        <View
+                                            key={group.id}
+                                            style={styles.groupCard}
+                                        >
+                                            <View style={styles.groupHeader}>
+                                                <TouchableOpacity
+                                                    style={styles.groupMainTap}
+                                                    onPress={() =>
+                                                        toggleGroupMembers(
+                                                            group.id
+                                                        )
+                                                    }
+                                                    activeOpacity={0.8}
+                                                >
+                                                    <View
+                                                        style={[
+                                                            styles.groupAvatar,
+                                                            isHead &&
+                                                            styles.groupAvatarHead,
+                                                        ]}
+                                                    >
+                                                        <Feather
+                                                            name="users"
+                                                            size={18}
+                                                            color={
+                                                                PALETTE.canvas
+                                                            }
+                                                        />
+                                                    </View>
+
+                                                    <View
+                                                        style={
+                                                            styles.groupMetaWrap
+                                                        }
+                                                    >
+                                                        {isEditing ? (
+                                                            <View
+                                                                style={
+                                                                    styles.inlineEditRow
+                                                                }
+                                                            >
+                                                                <TextInput
+                                                                    value={
+                                                                        draftGroupName
+                                                                    }
+                                                                    onChangeText={
+                                                                        setDraftGroupName
+                                                                    }
+                                                                    autoFocus
+                                                                    style={
+                                                                        styles.inlineEditInput
+                                                                    }
+                                                                />
+                                                                <TouchableOpacity
+                                                                    disabled={
+                                                                        savingGroupName
+                                                                    }
+                                                                    onPress={() =>
+                                                                        handleSaveGroupName(
+                                                                            group.id
+                                                                        )
+                                                                    }
+                                                                    style={
+                                                                        styles.iconActionBtn
+                                                                    }
+                                                                >
+                                                                    <Feather
+                                                                        name="check"
+                                                                        size={
+                                                                            14
+                                                                        }
+                                                                        color={
+                                                                            PALETTE.canvas
+                                                                        }
+                                                                    />
+                                                                </TouchableOpacity>
+                                                                <TouchableOpacity
+                                                                    onPress={() =>
+                                                                        setEditingGroupId(
+                                                                            null
+                                                                        )
+                                                                    }
+                                                                    style={
+                                                                        styles.iconGhostBtn
+                                                                    }
+                                                                >
+                                                                    <Feather
+                                                                        name="x"
+                                                                        size={
+                                                                            14
+                                                                        }
+                                                                        color={
+                                                                            PALETTE.dark
+                                                                        }
+                                                                    />
+                                                                </TouchableOpacity>
+                                                            </View>
+                                                        ) : (
+                                                            <View
+                                                                style={
+                                                                    styles.groupTitleRow
+                                                                }
+                                                            >
+                                                                <Text
+                                                                    style={
+                                                                        styles.groupTitle
+                                                                    }
+                                                                    numberOfLines={
+                                                                        1
+                                                                    }
+                                                                >
+                                                                    {group.groupName ||
+                                                                        "Family Group"}
+                                                                </Text>
+                                                                {isHead && (
+                                                                    <TouchableOpacity
+                                                                        onPress={() => {
+                                                                            setEditingGroupId(
+                                                                                group.id
+                                                                            );
+                                                                            setDraftGroupName(
+                                                                                group.groupName ||
+                                                                                ""
+                                                                            );
+                                                                        }}
+                                                                        hitSlop={{
+                                                                            top: 8,
+                                                                            bottom: 8,
+                                                                            left: 8,
+                                                                            right: 8,
+                                                                        }}
+                                                                    >
+                                                                        <Feather
+                                                                            name="edit-2"
+                                                                            size={
+                                                                                13
+                                                                            }
+                                                                            color={
+                                                                                PALETTE.teal
+                                                                            }
+                                                                        />
+                                                                    </TouchableOpacity>
+                                                                )}
+                                                            </View>
+                                                        )}
+
+                                                        <Text
+                                                            style={
+                                                                styles.groupSub
+                                                            }
+                                                            numberOfLines={1}
+                                                        >
+                                                            {group.members
+                                                                .length}{" "}
+                                                            members ·{" "}
+                                                            {group.myRole}
+                                                        </Text>
+                                                    </View>
+                                                </TouchableOpacity>
+
+                                                <View
+                                                    style={styles.headerIcons}
+                                                >
+                                                    {isHead && (
+                                                        <TouchableOpacity
+                                                            style={
+                                                                styles.addIconBtn
+                                                            }
+                                                            onPress={() => {
+                                                                setAddMemberGroup(
+                                                                    group
+                                                                );
+                                                                setNewMemberEmail(
+                                                                    ""
+                                                                );
+                                                            }}
+                                                        >
+                                                            <Feather
+                                                                name="user-plus"
+                                                                size={14}
+                                                                color={
+                                                                    PALETTE.canvas
+                                                                }
+                                                            />
+                                                        </TouchableOpacity>
+                                                    )}
+
+                                                    <TouchableOpacity
+                                                        style={[
+                                                            styles.leaveIconBtn,
+                                                            isLeaving &&
+                                                            styles.disabledButton,
+                                                        ]}
+                                                        disabled={isLeaving}
+                                                        onPress={() =>
+                                                            promptLeaveGroup(
+                                                                group
+                                                            )
+                                                        }
+                                                    >
+                                                        {isLeaving ? (
+                                                            <ActivityIndicator
+                                                                size="small"
+                                                                color={
+                                                                    PALETTE.accent
+                                                                }
+                                                            />
+                                                        ) : (
+                                                            <Feather
+                                                                name="log-out"
+                                                                size={14}
+                                                                color={
+                                                                    PALETTE.accent
+                                                                }
+                                                            />
+                                                        )}
+                                                    </TouchableOpacity>
+
+                                                    <TouchableOpacity
+                                                        onPress={() =>
+                                                            toggleGroupMembers(
+                                                                group.id
+                                                            )
+                                                        }
+                                                    >
+                                                        <Feather
+                                                            name={
+                                                                isCollapsed
+                                                                    ? "chevron-down"
+                                                                    : "chevron-up"
+                                                            }
+                                                            size={17}
+                                                            color={PALETTE.dark}
+                                                        />
+                                                    </TouchableOpacity>
+                                                </View>
+                                            </View>
+
+                                            {!isCollapsed && (
+                                                <View style={styles.membersList}>
+                                                    {group.members.length >
+                                                        0 ? (
+                                                        group.members.map(
+                                                            (m, idx) =>
+                                                                renderMemberItem(
+                                                                    group,
+                                                                    m,
+                                                                    idx ===
+                                                                    group
+                                                                        .members
+                                                                        .length -
+                                                                    1
+                                                                )
+                                                        )
+                                                    ) : (
+                                                        <Text
+                                                            style={
+                                                                styles.emptyMembersText
+                                                            }
+                                                        >
+                                                            No members yet.
+                                                        </Text>
+                                                    )}
+                                                </View>
+                                            )}
+                                        </View>
+                                    );
+                                })}
+                            </View>
+                        )}
+                    </View>
                 </View>
             </View>
+
+            {/* ADD MEMBER BY EMAIL MODAL (HEAD ONLY) */}
+            <Modal
+                visible={!!addMemberGroup}
+                transparent
+                animationType="fade"
+                onRequestClose={() => setAddMemberGroup(null)}
+            >
+                <View style={styles.modalOverlay}>
+                    <View
+                        style={[
+                            styles.modalCard,
+                            { width: isMobile ? "92%" : 380 },
+                        ]}
+                    >
+                        <Text style={styles.modalTitle}>Add Member</Text>
+                        <Text style={styles.modalSub}>
+                            Enter email for{" "}
+                            {addMemberGroup?.groupName || "this circle"}
+                        </Text>
+                        <TextInput
+                            value={newMemberEmail}
+                            onChangeText={setNewMemberEmail}
+                            placeholder="rahul@gmail.com"
+                            placeholderTextColor={PALETTE.mutedInk}
+                            autoCapitalize="none"
+                            keyboardType="email-address"
+                            style={styles.modalInput}
+                        />
+                        <View style={styles.modalActions}>
+                            <TouchableOpacity
+                                style={styles.modalCancelBtn}
+                                onPress={() => setAddMemberGroup(null)}
+                            >
+                                <Text style={styles.modalCancelText}>
+                                    Cancel
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={styles.modalConfirmBtn}
+                                disabled={addingMember}
+                                onPress={handleAddMemberByEmail}
+                            >
+                                {addingMember ? (
+                                    <ActivityIndicator
+                                        size="small"
+                                        color={PALETTE.canvas}
+                                    />
+                                ) : (
+                                    <Text style={styles.modalConfirmText}>
+                                        Add
+                                    </Text>
+                                )}
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+            </Modal>
+
+            {/* UPDATE ROLE MODAL (HEAD ONLY) */}
+            <Modal
+                visible={!!roleTarget}
+                transparent
+                animationType="fade"
+                onRequestClose={() => setRoleTarget(null)}
+            >
+                <View style={styles.modalOverlay}>
+                    <View
+                        style={[
+                            styles.modalCard,
+                            { width: isMobile ? "90%" : 340 },
+                        ]}
+                    >
+                        <Text style={styles.modalTitle}>Change Role</Text>
+                        <Text style={styles.modalSub}>
+                            {roleTarget?.member?.name} (
+                            {roleTarget?.member?.email})
+                        </Text>
+                        <View style={styles.roleOptionList}>
+                            {ROLE_OPTIONS.map((roleOpt) => {
+                                const active =
+                                    roleTarget?.member?.role === roleOpt;
+                                return (
+                                    <TouchableOpacity
+                                        key={roleOpt}
+                                        disabled={updatingRole}
+                                        style={[
+                                            styles.roleOptionBtn,
+                                            active && styles.roleOptionActive,
+                                        ]}
+                                        onPress={() =>
+                                            handleUpdateMemberRole(roleOpt)
+                                        }
+                                    >
+                                        <Text
+                                            style={[
+                                                styles.roleOptionText,
+                                                active &&
+                                                styles.roleOptionTextActive,
+                                            ]}
+                                        >
+                                            {roleOpt}
+                                        </Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+                        <TouchableOpacity
+                            style={styles.roleCloseBtn}
+                            onPress={() => setRoleTarget(null)}
+                        >
+                            <Text style={styles.modalCancelText}>Close</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
+
+            {/* LEAVE GROUP CONFIRMATION MODAL */}
+            <Modal
+                visible={!!confirmLeaveGroup}
+                transparent
+                animationType="fade"
+                onRequestClose={() => setConfirmLeaveGroup(null)}
+            >
+                <View style={styles.modalOverlay}>
+                    <View
+                        style={[
+                            styles.modalCard,
+                            { width: isMobile ? "92%" : 380 },
+                        ]}
+                    >
+                        <Text style={styles.modalTitle}>Leave Circle?</Text>
+                        <Text style={styles.modalSub}>
+                            Remove yourself from{" "}
+                            {confirmLeaveGroup?.groupName || "this group"}?
+                        </Text>
+                        <View style={styles.modalActions}>
+                            <TouchableOpacity
+                                style={styles.modalCancelBtn}
+                                onPress={() => setConfirmLeaveGroup(null)}
+                            >
+                                <Text style={styles.modalCancelText}>
+                                    Cancel
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={styles.modalConfirmBtn}
+                                onPress={() =>
+                                    executeLeaveGroup(confirmLeaveGroup)
+                                }
+                            >
+                                <Text style={styles.modalConfirmText}>
+                                    Leave
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+            </Modal>
         </ScrollView>
     );
 }
 
 const styles = StyleSheet.create({
-    outer: {
+    centerState: {
         flex: 1,
         backgroundColor: PALETTE.canvas,
-    },
-
-    outerContent: {
-        paddingVertical: 28,
-        paddingHorizontal: 16,
-    },
-
-    shell: {
-        width: "100%",
-        maxWidth: 1040,
-        alignSelf: "center",
-        gap: 20,
-    },
-
-    shellRow: {
-        flexDirection: "row",
-        alignItems: "flex-start",
-    },
-
-    shellColumn: {
-        flexDirection: "column",
-    },
-
-    leftPane: {
-        flex: 1,
-        minWidth: 300,
-    },
-
-    rightPane: {
-        flex: 1.25,
-        minWidth: 340,
-    },
-
-    fullPane: {
-        width: "100%",
-    },
-
-    joinCard: {
-        backgroundColor: PALETTE.containerBg,
-        borderWidth: 1,
-        borderColor: PALETTE.containerBorder,
-        borderRadius: 20,
-    },
-
-    iconContainer: {
-        width: 48,
-        height: 48,
-        borderRadius: 12,
-        backgroundColor: PALETTE.accentSoft,
-        borderWidth: 1,
-        borderColor: "#DFBBAE",
-        alignItems: "center",
         justifyContent: "center",
-        marginBottom: 18,
-    },
-
-    eyebrow: {
-        color: PALETTE.accent,
-        fontSize: 11,
-        fontWeight: "700",
-        letterSpacing: 1.3,
-        marginBottom: 6,
-    },
-
-    joinTitle: {
-        color: PALETTE.ink,
-        fontSize: 22,
-        fontWeight: "600",
-        letterSpacing: -0.3,
-    },
-
-    description: {
-        color: PALETTE.inkMuted,
-        fontSize: 13.5,
-        lineHeight: 20,
-        marginTop: 8,
-        marginBottom: 22,
-    },
-
-    label: {
-        color: PALETTE.inkMuted,
-        fontSize: 10.5,
-        fontWeight: "700",
-        letterSpacing: 1,
-        marginBottom: 8,
-    },
-
-    inputContainer: {
-        minHeight: 48,
-        flexDirection: "row",
         alignItems: "center",
         gap: 10,
-        borderWidth: 1,
-        borderColor: PALETTE.border,
-        borderRadius: 11,
-        paddingHorizontal: 13,
-        backgroundColor: PALETTE.inputBg,
     },
+    outer: { flex: 1, backgroundColor: PALETTE.canvas },
+    outerContent: { paddingVertical: 18, paddingHorizontal: 14 },
+    shell: { width: "100%", maxWidth: 1120, alignSelf: "center", gap: 16 },
+    shellRow: { flexDirection: "row", alignItems: "flex-start" },
+    shellColumn: { flexDirection: "column" },
+    leftPane: { flex: 1, minWidth: 290 },
+    rightPane: { flex: 1.6, minWidth: 340 },
+    fullPane: { width: "100%" },
 
-    input: {
-        flex: 1,
-        color: PALETTE.ink,
-        fontSize: 14,
-        paddingVertical: 11,
-        outlineStyle: "none",
-    },
-
-    errorText: {
-        color: PALETTE.error,
-        fontSize: 12.5,
-        marginTop: 10,
-        fontWeight: "500",
-    },
-
-    button: {
-        minHeight: 48,
-        backgroundColor: PALETTE.accent,
-        borderRadius: 11,
-        marginTop: 18,
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 10,
-    },
-
-    disabledButton: {
-        opacity: 0.6,
-    },
-
-    buttonText: {
-        color: PALETTE.surface,
-        fontSize: 13.5,
-        fontWeight: "600",
-    },
-
-    infoContainer: {
-        flexDirection: "row",
-        alignItems: "flex-start",
-        gap: 9,
-        marginTop: 18,
-    },
-
-    infoText: {
-        flex: 1,
-        color: PALETTE.inkMuted,
-        fontSize: 12,
-        lineHeight: 17,
-    },
-
-    groupSectionContainer: {
-        backgroundColor: PALETTE.containerBg,
-        borderWidth: 1,
-        borderColor: PALETTE.containerBorder,
-        borderRadius: 20,
-        padding: 18,
-    },
-
-    loaderCard: {
+    cardShell: {
         backgroundColor: PALETTE.surface,
-        borderColor: PALETTE.border,
-        borderWidth: 1,
         borderRadius: 16,
-        paddingVertical: 24,
-        paddingHorizontal: 32,
-        alignItems: "center",
-        gap: 12,
-    },
-
-    loadingText: {
-        color: PALETTE.inkMuted,
-        fontSize: 14,
-        fontWeight: "500",
-    },
-
-    groupCard: {
-        backgroundColor: PALETTE.surface,
-        padding: 20,
-        borderRadius: 16,
-        marginBottom: 18,
+        overflow: "hidden",
         borderWidth: 1,
         borderColor: PALETTE.border,
     },
-
-    groupHeaderRow: {
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 8,
-        marginBottom: 10,
-    },
-
-    groupIconBadge: {
-        width: 32,
-        height: 32,
-        borderRadius: 10,
-        backgroundColor: PALETTE.accentSoft,
-        alignItems: "center",
-        justifyContent: "center",
-    },
-
-    groupEyebrow: {
-        fontSize: 11,
-        fontWeight: "600",
-        letterSpacing: 1.1,
-        color: PALETTE.accent,
-    },
-
-    groupTitle: {
-        fontSize: 21,
-        fontWeight: "600",
-        color: PALETTE.ink,
-        letterSpacing: -0.3,
-    },
-
-    divider: {
-        height: 1,
-        backgroundColor: PALETTE.border,
-        marginVertical: 14,
-    },
-
-    metaRow: {
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 8,
-        paddingVertical: 5,
-    },
-
-    metaLabel: {
-        fontSize: 13,
-        color: PALETTE.inkMuted,
-        minWidth: 86,
-    },
-
-    metaValue: {
-        flex: 1,
-        fontSize: 13.5,
-        fontWeight: "500",
-        color: PALETTE.ink,
-    },
-
-    sectionHeader: {
+    topDarkBar: {
+        backgroundColor: PALETTE.dark,
+        paddingHorizontal: 15,
+        paddingVertical: 12,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
-        marginBottom: 12,
     },
-
-    heading: {
-        fontSize: 16,
-        fontWeight: "600",
-        color: PALETTE.ink,
-        letterSpacing: -0.2,
+    topBarLeft: { flexDirection: "row", alignItems: "center", gap: 10 },
+    geoPinAvatar: {
+        width: 34,
+        height: 34,
+        borderRadius: 17,
+        backgroundColor: PALETTE.teal,
+        alignItems: "center",
+        justifyContent: "center",
     },
-
-    countPill: {
-        backgroundColor: PALETTE.badgeBg,
-        paddingHorizontal: 10,
-        paddingVertical: 3,
+    topBarTitle: { color: PALETTE.canvas, fontSize: 15, fontWeight: "700" },
+    topBarSubtitle: { color: PALETTE.teal, fontSize: 11, fontWeight: "600" },
+    countBadge: {
+        backgroundColor: PALETTE.teal,
+        paddingHorizontal: 8,
+        paddingVertical: 1.5,
         borderRadius: 999,
     },
-
-    countText: {
-        fontSize: 12,
-        fontWeight: "600",
-        color: PALETTE.inkMuted,
-    },
-
-    listContent: {
-        paddingBottom: 6,
-    },
-
-    memberCard: {
-        flexDirection: "row",
-        alignItems: "center",
-        backgroundColor: PALETTE.surface,
-        padding: 14,
+    countBadgeText: { color: PALETTE.dark, fontSize: 11, fontWeight: "700" },
+    syncBtn: {
+        width: 30,
+        height: 30,
         borderRadius: 15,
-        marginBottom: 10,
-        gap: 14,
-        borderWidth: 1,
-        borderColor: PALETTE.border,
-    },
-
-    avatar: {
-        width: 46,
-        height: 46,
-        borderRadius: 23,
-        borderWidth: 1,
-        borderColor: PALETTE.border,
-    },
-
-    avatarPlaceholder: {
-        width: 46,
-        height: 46,
-        borderRadius: 23,
-        backgroundColor: PALETTE.accentSoft,
-        borderWidth: 1,
-        borderColor: "#DFBBAE",
-        justifyContent: "center",
+        backgroundColor: PALETTE.accent,
         alignItems: "center",
+        justifyContent: "center",
     },
 
-    avatarInitial: {
-        fontSize: 17,
-        fontWeight: "600",
-        color: PALETTE.accent,
+    joinBody: { gap: 11 },
+    eyebrow: {
+        color: PALETTE.teal,
+        fontSize: 10.5,
+        fontWeight: "700",
+        letterSpacing: 1.2,
     },
-
-    memberInfo: {
-        flex: 1,
-        gap: 4,
-    },
-
-    memberName: {
-        fontSize: 15,
-        fontWeight: "600",
-        color: PALETTE.ink,
-    },
-
-    subRow: {
+    joinTitle: { color: PALETTE.dark, fontSize: 18, fontWeight: "700" },
+    inputBar: {
         flexDirection: "row",
         alignItems: "center",
-        gap: 6,
+        gap: 9,
+        backgroundColor: PALETTE.canvas,
+        borderWidth: 1,
+        borderColor: PALETTE.tealBorder,
+        borderRadius: 24,
+        paddingLeft: 13,
+        paddingRight: 4,
+        paddingVertical: 4,
     },
-
-    memberEmail: {
+    input: {
         flex: 1,
-        fontSize: 13,
-        color: PALETTE.inkMuted,
+        color: PALETTE.dark,
+        fontSize: 13.5,
+        paddingVertical: 7,
+        ...(Platform.OS === "web" ? { outlineStyle: "none" } : {}),
     },
+    sendCircleBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        backgroundColor: PALETTE.accent,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    disabledButton: { opacity: 0.55 },
+    errorText: { color: PALETTE.accent, fontSize: 12, fontWeight: "600" },
+    hintStrip: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 7,
+        backgroundColor: PALETTE.surfaceTint,
+        borderRadius: 10,
+        padding: 9,
+    },
+    hintText: { flex: 1, color: PALETTE.dark, fontSize: 11.5, lineHeight: 16 },
 
-    roleBadge: {
-        alignSelf: "flex-start",
-        marginTop: 4,
-        backgroundColor: PALETTE.surfaceAlt,
-        paddingHorizontal: 9,
-        paddingVertical: 3,
-        borderRadius: 8,
+    paneBody: { padding: 12, gap: 10 },
+    feedbackBanner: {
+        paddingHorizontal: 12,
+        paddingVertical: 9,
+        borderRadius: 10,
+        borderWidth: 1,
     },
-
-    roleText: {
-        fontSize: 11.5,
-        fontWeight: "500",
-        color: PALETTE.inkMuted,
+    feedbackSuccess: {
+        backgroundColor: PALETTE.surfaceTint,
+        borderColor: PALETTE.teal,
     },
+    feedbackError: {
+        backgroundColor: PALETTE.accentTint,
+        borderColor: PALETTE.accent,
+    },
+    feedbackText: { color: PALETTE.dark, fontSize: 12.5, fontWeight: "600" },
+    loadingText: { color: PALETTE.dark, fontSize: 13, fontWeight: "600" },
 
     emptyCard: {
-        backgroundColor: PALETTE.surface,
-        borderColor: PALETTE.border,
-        borderWidth: 1,
-        borderRadius: 15,
-        padding: 22,
+        padding: 26,
         alignItems: "center",
-        justifyContent: "center",
+        gap: 8,
+        backgroundColor: PALETTE.canvas,
+        borderRadius: 12,
+    },
+    emptyTitle: {
+        color: PALETTE.dark,
+        fontSize: 14.5,
+        fontWeight: "600",
+        textAlign: "center",
+    },
+    primaryBtn: {
+        backgroundColor: PALETTE.accent,
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        borderRadius: 9,
+    },
+    primaryBtnText: { color: PALETTE.canvas, fontSize: 13, fontWeight: "700" },
+
+    groupList: { gap: 10 },
+    groupCard: {
+        backgroundColor: PALETTE.canvas,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: PALETTE.border,
+        overflow: "hidden",
+    },
+    groupHeader: {
         flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        padding: 12,
+        backgroundColor: PALETTE.surface,
         gap: 8,
     },
+    groupMainTap: { flex: 1, flexDirection: "row", alignItems: "center", gap: 11 },
+    groupAvatar: {
+        width: 42,
+        height: 42,
+        borderRadius: 21,
+        backgroundColor: PALETTE.dark,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    groupAvatarHead: { backgroundColor: PALETTE.accent },
+    groupMetaWrap: { flex: 1, minWidth: 0, gap: 2 },
+    groupTitleRow: { flexDirection: "row", alignItems: "center", gap: 7 },
+    groupTitle: {
+        color: PALETTE.dark,
+        fontSize: 15,
+        fontWeight: "700",
+        flexShrink: 1,
+    },
+    groupSub: { color: PALETTE.mutedInk, fontSize: 12, fontWeight: "500" },
 
-    emptyText: {
+    inlineEditRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+    inlineEditInput: {
+        flex: 1,
+        backgroundColor: PALETTE.canvas,
+        borderWidth: 1,
+        borderColor: PALETTE.teal,
+        borderRadius: 8,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        color: PALETTE.dark,
         fontSize: 14,
-        color: PALETTE.inkMuted,
+        fontWeight: "600",
+        ...(Platform.OS === "web" ? { outlineStyle: "none" } : {}),
+    },
+    iconActionBtn: {
+        width: 26,
+        height: 26,
+        borderRadius: 13,
+        backgroundColor: PALETTE.teal,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    iconGhostBtn: {
+        width: 26,
+        height: 26,
+        borderRadius: 13,
+        backgroundColor: PALETTE.darkTint,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+
+    headerIcons: { flexDirection: "row", alignItems: "center", gap: 8 },
+    addIconBtn: {
+        width: 30,
+        height: 30,
+        borderRadius: 15,
+        backgroundColor: PALETTE.teal,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    leaveIconBtn: {
+        width: 30,
+        height: 30,
+        borderRadius: 15,
+        backgroundColor: PALETTE.accentTint,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+
+    membersList: {
+        borderTopWidth: 1,
+        borderTopColor: PALETTE.border,
+        backgroundColor: PALETTE.canvas,
+    },
+    memberRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 11,
+        paddingHorizontal: 13,
+        paddingVertical: 10,
+        borderBottomWidth: 1,
+        borderBottomColor: PALETTE.border,
+    },
+    memberRowLast: { borderBottomWidth: 0 },
+    avatar: {
+        width: 38,
+        height: 38,
+        borderRadius: 19,
+        borderWidth: 1.5,
+        borderColor: PALETTE.teal,
+    },
+    avatarPlaceholder: {
+        width: 38,
+        height: 38,
+        borderRadius: 19,
+        backgroundColor: PALETTE.teal,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    avatarHead: { backgroundColor: PALETTE.accent },
+    avatarInitial: { color: PALETTE.dark, fontSize: 14, fontWeight: "700" },
+    avatarHeadText: { color: PALETTE.canvas },
+    memberInfo: { flex: 1, minWidth: 0, gap: 2 },
+    memberName: { color: PALETTE.dark, fontSize: 13.5, fontWeight: "700" },
+    emailRow: { flexDirection: "row", alignItems: "center", gap: 5 },
+    memberEmail: { color: PALETTE.mutedInk, fontSize: 12 },
+    roleBadge: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 3,
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: 999,
+    },
+    roleHeadBadge: { backgroundColor: PALETTE.accent },
+    roleMemberBadge: {
+        backgroundColor: PALETTE.surfaceTint,
+        borderWidth: 1,
+        borderColor: PALETTE.tealBorder,
+    },
+    roleText: { fontSize: 11, fontWeight: "700" },
+    roleHeadText: { color: PALETTE.canvas },
+    roleMemberText: { color: PALETTE.dark },
+    emptyMembersText: {
+        padding: 14,
+        textAlign: "center",
+        color: PALETTE.mutedInk,
+        fontSize: 12.5,
+    },
+
+    modalOverlay: {
+        flex: 1,
+        backgroundColor: PALETTE.overlay,
+        justifyContent: "center",
+        alignItems: "center",
+        padding: 16,
+    },
+    modalCard: {
+        backgroundColor: PALETTE.surface,
+        borderRadius: 16,
+        padding: 20,
+        borderWidth: 1,
+        borderColor: PALETTE.border,
+        gap: 10,
+    },
+    modalTitle: { color: PALETTE.dark, fontSize: 17, fontWeight: "700" },
+    modalSub: { color: PALETTE.mutedInk, fontSize: 13 },
+    modalInput: {
+        backgroundColor: PALETTE.canvas,
+        borderWidth: 1,
+        borderColor: PALETTE.tealBorder,
+        borderRadius: 10,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        color: PALETTE.dark,
+        fontSize: 14,
+        ...(Platform.OS === "web" ? { outlineStyle: "none" } : {}),
+    },
+    modalActions: { flexDirection: "row", gap: 10, marginTop: 6 },
+    modalCancelBtn: {
+        flex: 1,
+        minHeight: 40,
+        borderRadius: 10,
+        backgroundColor: PALETTE.darkTint,
+        justifyContent: "center",
+        alignItems: "center",
+    },
+    modalCancelText: { color: PALETTE.dark, fontSize: 13, fontWeight: "700" },
+    modalConfirmBtn: {
+        flex: 1,
+        minHeight: 40,
+        borderRadius: 10,
+        backgroundColor: PALETTE.accent,
+        justifyContent: "center",
+        alignItems: "center",
+    },
+    modalConfirmText: {
+        color: PALETTE.canvas,
+        fontSize: 13,
+        fontWeight: "700",
+    },
+
+    roleOptionList: { gap: 8, marginTop: 4 },
+    roleOptionBtn: {
+        paddingVertical: 10,
+        paddingHorizontal: 14,
+        borderRadius: 10,
+        backgroundColor: PALETTE.canvas,
+        borderWidth: 1,
+        borderColor: PALETTE.border,
+    },
+    roleOptionActive: {
+        backgroundColor: PALETTE.surfaceTint,
+        borderColor: PALETTE.teal,
+    },
+    roleOptionText: { color: PALETTE.dark, fontSize: 13.5, fontWeight: "600" },
+    roleOptionTextActive: { color: PALETTE.dark, fontWeight: "700" },
+    roleCloseBtn: {
+        marginTop: 4,
+        paddingVertical: 9,
+        alignItems: "center",
+        borderRadius: 10,
+        backgroundColor: PALETTE.darkTint,
     },
 });

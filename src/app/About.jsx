@@ -1,6 +1,5 @@
 
-import React from "react";
-import { View, Text } from "react-native";
+import { Text, View } from "react-native";
 
 export default function About() {
   return (
@@ -10,3 +9,5 @@ export default function About() {
     </View>
   );
 }
+
+// https://colorhunt.co/palette/efe8dd76abae303841ff5722

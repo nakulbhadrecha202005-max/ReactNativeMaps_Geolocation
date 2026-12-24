@@ -1,5 +1,13 @@
-
+import { FontAwesome, Ionicons } from "@expo/vector-icons";
+import * as Google from "expo-auth-session/providers/google";
 import { useRouter } from "expo-router";
+import * as WebBrowser from "expo-web-browser";
+import {
+    GoogleAuthProvider,
+    sendPasswordResetEmail,
+    signInWithCredential,
+    signInWithEmailAndPassword,
+} from "firebase/auth";
 import { useEffect, useState } from "react";
 import {
     ActivityIndicator,
@@ -13,35 +21,24 @@ import {
     useWindowDimensions,
     View,
 } from "react-native";
-
-import { FontAwesome, Ionicons } from "@expo/vector-icons";
-
-import {
-    GoogleAuthProvider,
-    sendPasswordResetEmail,
-    signInWithCredential,
-    signInWithEmailAndPassword,
-} from "firebase/auth";
-
 import { auth } from "../context/firebase";
-
-import * as Google from "expo-auth-session/providers/google";
-import * as WebBrowser from "expo-web-browser";
 
 WebBrowser.maybeCompleteAuthSession();
 
-// GeoMap design palette
+// 4-Color GeoMap Subscription Palette
 const COLORS = {
-    teal: "#315C5B",
-    ivory: "#F3EEE5",
-    terracotta: "#C58B68",
-    charcoal: "#303B3A",
+    cream: "#EFE8DD",
+    teal: "#76ABAE",
+    dark: "#303841",
+    accent: "#FF5722",
+    // Supporting neutrals derived from the 4 core colors
     white: "#FFFFFF",
-    muted: "#777E79",
-    border: "#E5DED3",
-    input: "#FAF9F6",
-    paleTeal: "#E8EFEC",
-    paleCoral: "#F5E8E1",
+    surface: "#F8F5F0",
+    muted: "#6B7280",
+    border: "#DDD4C6",
+    paleTeal: "#E2EFEF",
+    paleAccent: "#FFEBE5",
+    warningBg: "#FEF3C7",
 };
 
 export default function Login() {
@@ -50,30 +47,28 @@ export default function Login() {
 
     // Keep the first server and browser render identical.
     const [mounted, setMounted] = useState(false);
-
     useEffect(() => {
         setMounted(true);
     }, []);
 
+    const isDesktop = mounted && width >= 900;
     const isMobile = !mounted || width < 600;
 
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [showPassword, setShowPassword] = useState(false);
-
+    const [focusedField, setFocusedField] = useState(null);
     const [loading, setLoading] = useState(false);
     const [googleLoading, setGoogleLoading] = useState(false);
-
     const [errors, setErrors] = useState({});
     const [message, setMessage] = useState(null);
 
     // Google Sign In
-    const [request, response, promptAsync] =
-        Google.useIdTokenAuthRequest({
-            webClientId: "YOUR_WEB_CLIENT_ID",
-            androidClientId: "YOUR_ANDROID_CLIENT_ID",
-            iosClientId: "YOUR_IOS_CLIENT_ID",
-        });
+    const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
+        webClientId: "YOUR_WEB_CLIENT_ID",
+        androidClientId: "YOUR_ANDROID_CLIENT_ID",
+        iosClientId: "YOUR_IOS_CLIENT_ID",
+    });
 
     const showMessage = (type, text) => {
         setMessage({ type, text });
@@ -85,9 +80,7 @@ export default function Login() {
 
         if (!email.trim()) {
             newErrors.email = "Email address is required";
-        } else if (
-            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
-        ) {
+        } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
             newErrors.email = "Please enter a valid email address";
         }
 
@@ -98,38 +91,27 @@ export default function Login() {
         }
 
         setErrors(newErrors);
-
         return Object.keys(newErrors).length === 0;
     };
 
     // Firebase email login
     const loginUser = async () => {
         if (loading || googleLoading) return;
-
         setMessage(null);
-
         if (!validateForm()) return;
 
         try {
             setLoading(true);
-
             const userCredential = await signInWithEmailAndPassword(
                 auth,
                 email.trim(),
                 password
             );
-
-            showMessage(
-                "success",
-                `Welcome ${userCredential.user.email}`
-            );
-
+            showMessage("success", `Welcome ${userCredential.user.email}`);
             console.log("Firebase User:", userCredential.user.uid);
-
             router.replace("/");
         } catch (error) {
             let errorText = "Unable to login. Please try again.";
-
             if (
                 error.code === "auth/invalid-credential" ||
                 error.code === "auth/wrong-password"
@@ -142,7 +124,6 @@ export default function Login() {
             } else if (error.code === "auth/network-request-failed") {
                 errorText = "Network error. Check your internet connection.";
             }
-
             showMessage("error", errorText);
             console.log(error.code);
         } finally {
@@ -153,9 +134,7 @@ export default function Login() {
     // Google login
     const googleLogin = async () => {
         if (!request || loading || googleLoading) return;
-
         setMessage(null);
-
         try {
             setGoogleLoading(true);
             await promptAsync();
@@ -171,33 +150,16 @@ export default function Login() {
             if (response?.type === "success") {
                 try {
                     const { id_token } = response.params;
-
                     if (!id_token) {
                         throw new Error("Google ID token not received");
                     }
-
-                    const credential =
-                        GoogleAuthProvider.credential(id_token);
-
-                    const result = await signInWithCredential(
-                        auth,
-                        credential
-                    );
-
-                    showMessage(
-                        "success",
-                        `Welcome ${result.user.email}`
-                    );
-
+                    const credential = GoogleAuthProvider.credential(id_token);
+                    const result = await signInWithCredential(auth, credential);
+                    showMessage("success", `Welcome ${result.user.email}`);
                     console.log("Google User:", result.user.uid);
-
                     router.replace("/");
                 } catch (error) {
-                    showMessage(
-                        "error",
-                        "Google authentication failed."
-                    );
-
+                    showMessage("error", "Google authentication failed.");
                     console.log(error);
                 } finally {
                     setGoogleLoading(false);
@@ -205,10 +167,7 @@ export default function Login() {
             }
 
             if (response?.type === "error") {
-                showMessage(
-                    "error",
-                    "Google sign-in was unsuccessful."
-                );
+                showMessage("error", "Google sign-in was unsuccessful.");
                 setGoogleLoading(false);
             }
 
@@ -237,30 +196,11 @@ export default function Login() {
 
         try {
             await sendPasswordResetEmail(auth, email.trim());
-
-            showMessage(
-                "success",
-                "Password reset email sent successfully."
-            );
+            showMessage("success", "Password reset email sent successfully.");
         } catch (error) {
-            showMessage(
-                "error",
-                "Unable to send password reset email."
-            );
-
+            showMessage("error", "Unable to send password reset email.");
             console.log(error.code);
         }
-    };
-
-    // Responsive values are applied only after the first render.
-    const responsive = {
-        pagePadding: isMobile ? 16 : 32,
-        cardPadding: isMobile ? 22 : 36,
-        heading: isMobile ? 27 : 34,
-        subtitle: isMobile ? 13 : 14,
-        inputHeight: isMobile ? 48 : 52,
-        buttonHeight: isMobile ? 49 : 53,
-        cardRadius: isMobile ? 18 : 22,
     };
 
     return (
@@ -271,554 +211,741 @@ export default function Login() {
             <ScrollView
                 contentContainerStyle={[
                     styles.scroll,
-                    { padding: responsive.pagePadding },
+                    isDesktop && styles.scrollDesktop,
                 ]}
                 keyboardShouldPersistTaps="handled"
                 showsVerticalScrollIndicator={false}
             >
                 <View
                     style={[
-                        styles.container,
-                        {
-                            maxWidth: isMobile ? 440 : 460,
-                            padding: responsive.cardPadding,
-                            borderRadius: responsive.cardRadius,
-                        },
+                        styles.shell,
+                        isDesktop ? styles.shellDesktop : styles.shellMobile,
                     ]}
                 >
-                    {/* Brand */}
-                    <View style={styles.brandSection}>
-                        <View style={styles.logoBox}>
-                            <Ionicons
-                                name="navigate-outline"
-                                size={25}
-                                color={COLORS.white}
-                            />
-                        </View>
+                    {/* LEFT PANEL: CLAUDE-STYLE CLEAN LOGIN FORM */}
+                    <View
+                        style={[
+                            styles.formPanel,
+                            isDesktop
+                                ? styles.formPanelDesktop
+                                : styles.formPanelMobile,
+                        ]}
+                    >
+                        <View style={styles.formInner}>
+                            {/* Brand Row */}
+                            <View style={styles.brandRow}>
+                                <View style={styles.logoMark}>
+                                    <Ionicons
+                                        name="navigate"
+                                        size={19}
+                                        color={COLORS.white}
+                                    />
+                                </View>
+                                <Text style={styles.brandText}>
+                                    geo
+                                    <Text style={{ color: COLORS.teal }}>
+                                        map
+                                    </Text>
+                                    <Text style={{ color: COLORS.accent }}>
+                                        .
+                                    </Text>
+                                </Text>
+                                <View style={styles.planPill}>
+                                    <Text style={styles.planPillText}>
+                                        GUARDIAN
+                                    </Text>
+                                </View>
+                            </View>
 
-                        <Text style={styles.brand}>GeoMap</Text>
-                        <Text style={styles.brandCaption}>
-                            YOUR FAMILY, CONNECTED
-                        </Text>
-                    </View>
+                            {/* Editorial Heading */}
+                            <View style={styles.headingBlock}>
+                                <Text
+                                    style={[
+                                        styles.heading,
+                                        { fontSize: isMobile ? 28 : 34 },
+                                    ]}
+                                >
+                                    Welcome back
+                                </Text>
+                                <Text style={styles.subtitle}>
+                                    Sign in to monitor live routes and keep your
+                                    family space connected.
+                                </Text>
+                            </View>
 
-                    {/* Heading */}
-                    <View style={styles.headingSection}>
-                        <Text
-                            style={[
-                                styles.heading,
-                                { fontSize: responsive.heading },
-                            ]}
-                        >
-                            Welcome back.
-                        </Text>
+                            {/* Feedback Message */}
+                            {message && (
+                                <View
+                                    style={[
+                                        styles.messageBox,
+                                        message.type === "success"
+                                            ? styles.msgSuccess
+                                            : message.type === "error"
+                                                ? styles.msgError
+                                                : styles.msgWarning,
+                                    ]}
+                                >
+                                    <Ionicons
+                                        name={
+                                            message.type === "success"
+                                                ? "checkmark-circle"
+                                                : message.type === "error"
+                                                    ? "alert-circle"
+                                                    : "information-circle"
+                                        }
+                                        size={18}
+                                        color={
+                                            message.type === "success"
+                                                ? COLORS.teal
+                                                : message.type === "error"
+                                                    ? COLORS.accent
+                                                    : COLORS.dark
+                                        }
+                                    />
+                                    <Text style={styles.messageText}>
+                                        {message.text}
+                                    </Text>
+                                    <TouchableOpacity
+                                        onPress={() => setMessage(null)}
+                                        accessibilityLabel="Dismiss message"
+                                    >
+                                        <Ionicons
+                                            name="close"
+                                            size={16}
+                                            color={COLORS.dark}
+                                        />
+                                    </TouchableOpacity>
+                                </View>
+                            )}
 
-                        <Text
-                            style={[
-                                styles.subtitle,
-                                { fontSize: responsive.subtitle },
-                            ]}
-                        >
-                            Sign in to stay connected with your family.
-                        </Text>
-                    </View>
-
-                    {/* Message */}
-                    {message && (
-                        <View
-                            style={[
-                                styles.message,
-                                message.type === "success"
-                                    ? styles.success
-                                    : message.type === "error"
-                                        ? styles.error
-                                        : styles.warning,
-                            ]}
-                        >
-                            <Ionicons
-                                name={
-                                    message.type === "success"
-                                        ? "checkmark-circle-outline"
-                                        : message.type === "error"
-                                            ? "alert-circle-outline"
-                                            : "information-circle-outline"
-                                }
-                                size={19}
-                                color={COLORS.charcoal}
-                            />
-
-                            <Text style={styles.messageText}>
-                                {message.text}
-                            </Text>
-
+                            {/* Google Continue Button (Prominent SaaS Style) */}
                             <TouchableOpacity
-                                onPress={() => setMessage(null)}
-                                accessibilityLabel="Dismiss message"
+                                style={[
+                                    styles.googleButton,
+                                    (!request || loading || googleLoading) &&
+                                    styles.disabled,
+                                ]}
+                                onPress={googleLogin}
+                                disabled={!request || loading || googleLoading}
+                                activeOpacity={0.8}
+                            >
+                                {googleLoading ? (
+                                    <ActivityIndicator color={COLORS.teal} />
+                                ) : (
+                                    <>
+                                        <FontAwesome
+                                            name="google"
+                                            size={17}
+                                            color="#4285F4"
+                                        />
+                                        <Text style={styles.googleText}>
+                                            Continue with Google
+                                        </Text>
+                                    </>
+                                )}
+                            </TouchableOpacity>
+
+                            {/* Divider */}
+                            <View style={styles.divider}>
+                                <View style={styles.line} />
+                                <Text style={styles.orText}>OR</Text>
+                                <View style={styles.line} />
+                            </View>
+
+                            {/* Email Input */}
+                            <Text style={styles.label}>Email address</Text>
+                            <View
+                                style={[
+                                    styles.inputBox,
+                                    focusedField === "email" &&
+                                    styles.inputFocused,
+                                    errors.email && styles.inputError,
+                                ]}
                             >
                                 <Ionicons
-                                    name="close"
+                                    name="mail-outline"
                                     size={18}
-                                    color={COLORS.charcoal}
+                                    color={
+                                        focusedField === "email"
+                                            ? COLORS.teal
+                                            : COLORS.muted
+                                    }
                                 />
+                                <TextInput
+                                    style={styles.input}
+                                    placeholder="name@example.com"
+                                    placeholderTextColor="#9CA3AF"
+                                    value={email}
+                                    onFocus={() => setFocusedField("email")}
+                                    onBlur={() => setFocusedField(null)}
+                                    onChangeText={(value) => {
+                                        setEmail(value);
+                                        setErrors((prev) => ({
+                                            ...prev,
+                                            email: "",
+                                        }));
+                                    }}
+                                    keyboardType="email-address"
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    autoComplete="email"
+                                />
+                            </View>
+                            {errors.email ? (
+                                <Text style={styles.errorText}>
+                                    {errors.email}
+                                </Text>
+                            ) : null}
+
+                            {/* Password Input */}
+                            <View style={styles.passwordLabelRow}>
+                                <Text style={styles.label}>Password</Text>
+                                <TouchableOpacity onPress={forgotPassword}>
+                                    <Text style={styles.forgotText}>
+                                        Forgot password?
+                                    </Text>
+                                </TouchableOpacity>
+                            </View>
+                            <View
+                                style={[
+                                    styles.inputBox,
+                                    focusedField === "password" &&
+                                    styles.inputFocused,
+                                    errors.password && styles.inputError,
+                                ]}
+                            >
+                                <Ionicons
+                                    name="lock-closed-outline"
+                                    size={18}
+                                    color={
+                                        focusedField === "password"
+                                            ? COLORS.teal
+                                            : COLORS.muted
+                                    }
+                                />
+                                <TextInput
+                                    style={styles.input}
+                                    placeholder="Enter your password"
+                                    placeholderTextColor="#9CA3AF"
+                                    value={password}
+                                    onFocus={() => setFocusedField("password")}
+                                    onBlur={() => setFocusedField(null)}
+                                    onChangeText={(value) => {
+                                        setPassword(value);
+                                        setErrors((prev) => ({
+                                            ...prev,
+                                            password: "",
+                                        }));
+                                    }}
+                                    secureTextEntry={!showPassword}
+                                    autoCapitalize="none"
+                                    autoComplete="current-password"
+                                />
+                                <TouchableOpacity
+                                    onPress={() =>
+                                        setShowPassword((prev) => !prev)
+                                    }
+                                    accessibilityLabel={
+                                        showPassword
+                                            ? "Hide password"
+                                            : "Show password"
+                                    }
+                                >
+                                    <Ionicons
+                                        name={
+                                            showPassword
+                                                ? "eye-off-outline"
+                                                : "eye-outline"
+                                        }
+                                        size={19}
+                                        color={COLORS.muted}
+                                    />
+                                </TouchableOpacity>
+                            </View>
+                            {errors.password ? (
+                                <Text style={styles.errorText}>
+                                    {errors.password}
+                                </Text>
+                            ) : null}
+
+                            {/* Primary Sign In CTA */}
+                            <TouchableOpacity
+                                style={[
+                                    styles.loginButton,
+                                    (loading || googleLoading) &&
+                                    styles.disabled,
+                                ]}
+                                onPress={loginUser}
+                                disabled={loading || googleLoading}
+                                activeOpacity={0.85}
+                            >
+                                {loading ? (
+                                    <ActivityIndicator color={COLORS.white} />
+                                ) : (
+                                    <>
+                                        <Text style={styles.loginText}>
+                                            Continue with email
+                                        </Text>
+                                        <Ionicons
+                                            name="arrow-forward"
+                                            size={18}
+                                            color={COLORS.white}
+                                        />
+                                    </>
+                                )}
                             </TouchableOpacity>
+
+                            {/* Signup Link */}
+                            <View style={styles.signupRow}>
+                                <Text style={styles.signupText}>
+                                    Don't have a family space yet?
+                                </Text>
+                                <TouchableOpacity
+                                    onPress={() =>
+                                        router.push("/Container/Signup")
+                                    }
+                                >
+                                    <Text style={styles.signupLink}>
+                                        Create account
+                                    </Text>
+                                </TouchableOpacity>
+                            </View>
+
+                            {/* Trust Footer */}
+                            <View style={styles.footer}>
+                                <Ionicons
+                                    name="shield-checkmark"
+                                    size={14}
+                                    color={COLORS.teal}
+                                />
+                                <Text style={styles.footerText}>
+                                    Private group isolation · End-to-end family
+                                    control
+                                </Text>
+                            </View>
+                        </View>
+                    </View>
+
+                    {/* RIGHT PANEL: DESKTOP SUBSCRIPTION SHOWCASE */}
+                    {isDesktop && (
+                        <View style={styles.showcasePanel}>
+                            <View style={styles.showcaseContent}>
+                                <View style={styles.showcaseBadge}>
+                                    <View style={styles.liveDot} />
+                                    <Text style={styles.showcaseBadgeText}>
+                                        LIVE FAMILY GUARDIAN
+                                    </Text>
+                                </View>
+
+                                <Text style={styles.showcaseHeading}>
+                                    Peace of mind,{"\n"}mapped in real time.
+                                </Text>
+
+                                <Text style={styles.showcaseSub}>
+                                    Assign safe routes, monitor live arrival,
+                                    and receive instant off-route alerts—all
+                                    inside your private family group.
+                                </Text>
+
+                                {/* Feature Cards */}
+                                <View style={styles.featureList}>
+                                    <ShowcaseFeature
+                                        icon="navigate"
+                                        title="Route Assignment"
+                                        desc="Set start-to-end paths for any family member."
+                                    />
+                                    <ShowcaseFeature
+                                        icon="notifications"
+                                        title="Instant Off-Route Alarms"
+                                        desc="Immediate alerts if a member drifts off path."
+                                    />
+                                    <ShowcaseFeature
+                                        icon="lock-closed"
+                                        title="Zero Cross-Group Visibility"
+                                        desc="Strict group isolation keeps your data private."
+                                    />
+                                </View>
+                            </View>
                         </View>
                     )}
-
-                    {/* Email */}
-                    <Text style={styles.label}>EMAIL ADDRESS</Text>
-
-                    <View
-                        style={[
-                            styles.inputBox,
-                            { height: responsive.inputHeight },
-                            errors.email && styles.inputError,
-                        ]}
-                    >
-                        <Ionicons
-                            name="mail-outline"
-                            size={19}
-                            color={COLORS.muted}
-                        />
-
-                        <TextInput
-                            style={styles.input}
-                            placeholder="Enter your email"
-                            placeholderTextColor="#A4A7A2"
-                            value={email}
-                            onChangeText={(value) => {
-                                setEmail(value);
-                                setErrors((prev) => ({
-                                    ...prev,
-                                    email: "",
-                                }));
-                            }}
-                            keyboardType="email-address"
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            autoComplete="email"
-                        />
-                    </View>
-
-                    {errors.email ? (
-                        <Text style={styles.errorText}>
-                            {errors.email}
-                        </Text>
-                    ) : null}
-
-                    {/* Password */}
-                    <Text style={styles.label}>PASSWORD</Text>
-
-                    <View
-                        style={[
-                            styles.inputBox,
-                            { height: responsive.inputHeight },
-                            errors.password && styles.inputError,
-                        ]}
-                    >
-                        <Ionicons
-                            name="lock-closed-outline"
-                            size={19}
-                            color={COLORS.muted}
-                        />
-
-                        <TextInput
-                            style={styles.input}
-                            placeholder="Enter your password"
-                            placeholderTextColor="#A4A7A2"
-                            value={password}
-                            onChangeText={(value) => {
-                                setPassword(value);
-                                setErrors((prev) => ({
-                                    ...prev,
-                                    password: "",
-                                }));
-                            }}
-                            secureTextEntry={!showPassword}
-                            autoCapitalize="none"
-                            autoComplete="current-password"
-                        />
-
-                        <TouchableOpacity
-                            onPress={() =>
-                                setShowPassword((previous) => !previous)
-                            }
-                            accessibilityLabel={
-                                showPassword
-                                    ? "Hide password"
-                                    : "Show password"
-                            }
-                        >
-                            <Ionicons
-                                name={
-                                    showPassword
-                                        ? "eye-off-outline"
-                                        : "eye-outline"
-                                }
-                                size={20}
-                                color={COLORS.muted}
-                            />
-                        </TouchableOpacity>
-                    </View>
-
-                    {errors.password ? (
-                        <Text style={styles.errorText}>
-                            {errors.password}
-                        </Text>
-                    ) : null}
-
-                    {/* Forgot password */}
-                    <TouchableOpacity
-                        style={styles.forgot}
-                        onPress={forgotPassword}
-                    >
-                        <Text style={styles.forgotText}>
-                            Forgot password?
-                        </Text>
-                    </TouchableOpacity>
-
-                    {/* Sign in */}
-                    <TouchableOpacity
-                        style={[
-                            styles.loginButton,
-                            { height: responsive.buttonHeight },
-                            (loading || googleLoading) && styles.disabled,
-                        ]}
-                        onPress={loginUser}
-                        disabled={loading || googleLoading}
-                        activeOpacity={0.85}
-                    >
-                        {loading ? (
-                            <ActivityIndicator color={COLORS.white} />
-                        ) : (
-                            <>
-                                <Text style={styles.loginText}>
-                                    Sign in
-                                </Text>
-
-                                <Ionicons
-                                    name="arrow-forward"
-                                    size={19}
-                                    color={COLORS.white}
-                                />
-                            </>
-                        )}
-                    </TouchableOpacity>
-
-                    {/* Divider */}
-                    <View style={styles.divider}>
-                        <View style={styles.line} />
-                        <Text style={styles.or}>OR CONTINUE WITH</Text>
-                        <View style={styles.line} />
-                    </View>
-
-                    {/* Google */}
-                    <TouchableOpacity
-                        style={[
-                            styles.googleButton,
-                            { height: responsive.buttonHeight },
-                            (!request || loading || googleLoading) &&
-                            styles.disabled,
-                        ]}
-                        onPress={googleLogin}
-                        disabled={!request || loading || googleLoading}
-                        activeOpacity={0.8}
-                    >
-                        {googleLoading ? (
-                            <ActivityIndicator color={COLORS.teal} />
-                        ) : (
-                            <>
-                                <FontAwesome
-                                    name="google"
-                                    size={18}
-                                    color="#4285F4"
-                                />
-
-                                <Text style={styles.googleText}>
-                                    Continue with Google
-                                </Text>
-                            </>
-                        )}
-                    </TouchableOpacity>
-
-                    {/* Signup */}
-                    <View style={styles.signup}>
-                        <Text style={styles.signupText}>
-                            New to GeoMap?
-                        </Text>
-
-                        <TouchableOpacity
-                            onPress={() =>
-                                router.push("/Container/Signup")
-                            }
-                        >
-                            <Text style={styles.signupLink}>
-                                Create an account
-                            </Text>
-                        </TouchableOpacity>
-                    </View>
-
-                    {/* Footer */}
-                    <View style={styles.footer}>
-                        <Ionicons
-                            name="shield-checkmark-outline"
-                            size={14}
-                            color={COLORS.muted}
-                        />
-
-                        <Text style={styles.footerText}>
-                            Your family's privacy matters.
-                        </Text>
-                    </View>
                 </View>
             </ScrollView>
         </KeyboardAvoidingView>
     );
 }
 
+function ShowcaseFeature({ icon, title, desc }) {
+    return (
+        <View style={styles.featureItem}>
+            <View style={styles.featureIconWrap}>
+                <Ionicons name={icon} size={18} color={COLORS.teal} />
+            </View>
+            <View style={{ flex: 1 }}>
+                <Text style={styles.featureTitle}>{title}</Text>
+                <Text style={styles.featureDesc}>{desc}</Text>
+            </View>
+        </View>
+    );
+}
+
 const styles = StyleSheet.create({
     main: {
         flex: 1,
-        backgroundColor: COLORS.ivory,
+        backgroundColor: COLORS.cream,
     },
-
     scroll: {
         flexGrow: 1,
         justifyContent: "center",
         alignItems: "center",
+        padding: 16,
     },
-
-    container: {
+    scrollDesktop: {
+        padding: 28,
+    },
+    shell: {
         width: "100%",
-        alignSelf: "center",
         backgroundColor: COLORS.white,
-        borderWidth: 1,
-        borderColor: "#EAE4DA",
-
-        shadowColor: COLORS.charcoal,
-        shadowOpacity: 0.06,
-        shadowRadius: 20,
-        shadowOffset: { width: 0, height: 7 },
-        elevation: 3,
-    },
-
-    brandSection: {
-        alignItems: "center",
-        marginBottom: 27,
-    },
-
-    logoBox: {
-        width: 43,
-        height: 43,
-        borderRadius: 14,
-        backgroundColor: COLORS.teal,
-        justifyContent: "center",
-        alignItems: "center",
-        marginBottom: 9,
-    },
-
-    brand: {
-        fontSize: 18,
-        fontWeight: "800",
-        letterSpacing: 0.2,
-        color: COLORS.charcoal,
-    },
-
-    brandCaption: {
-        color: COLORS.muted,
-        fontSize: 9,
-        fontWeight: "700",
-        letterSpacing: 1.8,
-        marginTop: 5,
-    },
-
-    headingSection: {
-        marginBottom: 22,
-    },
-
-    heading: {
-        color: COLORS.charcoal,
-        fontWeight: "700",
-        letterSpacing: -0.8,
-        textAlign: "left",
-    },
-
-    subtitle: {
-        color: COLORS.muted,
-        marginTop: 7,
-        lineHeight: 21,
-    },
-
-    label: {
-        color: COLORS.charcoal,
-        fontSize: 10,
-        fontWeight: "800",
-        letterSpacing: 1,
-        marginBottom: 8,
-        marginTop: 16,
-    },
-
-    inputBox: {
-        flexDirection: "row",
-        alignItems: "center",
-        backgroundColor: COLORS.input,
+        borderRadius: 24,
         borderWidth: 1,
         borderColor: COLORS.border,
-        borderRadius: 10,
-        paddingHorizontal: 13,
+        overflow: "hidden",
+        shadowColor: COLORS.dark,
+        shadowOpacity: 0.08,
+        shadowRadius: 24,
+        shadowOffset: { width: 0, height: 10 },
+        elevation: 4,
+    },
+    shellDesktop: {
+        maxWidth: 1040,
+        minHeight: 620,
+        flexDirection: "row",
+    },
+    shellMobile: {
+        maxWidth: 440,
+    },
+
+    // FORM PANEL
+    formPanel: {
+        backgroundColor: COLORS.white,
+        justifyContent: "center",
+        alignItems: "center",
+    },
+    formPanelDesktop: {
+        flex: 1.05,
+        paddingVertical: 44,
+        paddingHorizontal: 48,
+    },
+    formPanelMobile: {
+        paddingVertical: 28,
+        paddingHorizontal: 22,
+    },
+    formInner: {
+        width: "100%",
+        maxWidth: 380,
+    },
+
+    // BRAND
+    brandRow: {
+        flexDirection: "row",
+        alignItems: "center",
         gap: 10,
+        marginBottom: 26,
     },
-
-    inputError: {
-        borderColor: COLORS.terracotta,
-    },
-
-    input: {
-        flex: 1,
-        minWidth: 0,
-        color: COLORS.charcoal,
-        fontSize: 13,
-        ...Platform.select({
-            web: {
-                outlineStyle: "none",
-            },
-        }),
-    },
-
-    errorText: {
-        color: "#B66E50",
-        fontSize: 11,
-        marginTop: 5,
-    },
-
-    forgot: {
-        alignSelf: "flex-end",
-        marginTop: 13,
-        marginBottom: 19,
-    },
-
-    forgotText: {
-        color: COLORS.teal,
-        fontSize: 12,
-        fontWeight: "700",
-    },
-
-    loginButton: {
+    logoMark: {
+        width: 36,
+        height: 36,
+        borderRadius: 11,
         backgroundColor: COLORS.teal,
-        borderRadius: 10,
+        justifyContent: "center",
+        alignItems: "center",
+    },
+    brandText: {
+        fontSize: 22,
+        fontWeight: "800",
+        color: COLORS.dark,
+        letterSpacing: -0.8,
+    },
+    planPill: {
+        backgroundColor: COLORS.cream,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 999,
+        marginLeft: 2,
+    },
+    planPillText: {
+        fontSize: 9,
+        fontWeight: "800",
+        color: COLORS.dark,
+        letterSpacing: 1.1,
+    },
+
+    // HEADING
+    headingBlock: {
+        marginBottom: 22,
+    },
+    heading: {
+        color: COLORS.dark,
+        fontWeight: "800",
+        letterSpacing: -1,
+    },
+    subtitle: {
+        color: COLORS.muted,
+        fontSize: 14,
+        lineHeight: 21,
+        marginTop: 6,
+    },
+
+    // MESSAGE
+    messageBox: {
+        flexDirection: "row",
+        alignItems: "center",
+        padding: 12,
+        borderRadius: 12,
+        gap: 9,
+        marginBottom: 16,
+    },
+    msgSuccess: {
+        backgroundColor: COLORS.paleTeal,
+    },
+    msgError: {
+        backgroundColor: COLORS.paleAccent,
+    },
+    msgWarning: {
+        backgroundColor: COLORS.warningBg,
+    },
+    messageText: {
+        flex: 1,
+        fontSize: 12,
+        fontWeight: "600",
+        color: COLORS.dark,
+        lineHeight: 17,
+    },
+
+    // GOOGLE BUTTON
+    googleButton: {
+        height: 48,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
-        gap: 11,
+        gap: 10,
+        backgroundColor: COLORS.surface,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        borderRadius: 12,
     },
-
-    loginText: {
-        color: COLORS.white,
+    googleText: {
+        color: COLORS.dark,
         fontSize: 14,
         fontWeight: "700",
     },
 
-    disabled: {
-        opacity: 0.6,
-    },
-
+    // DIVIDER
     divider: {
         flexDirection: "row",
         alignItems: "center",
         gap: 12,
-        marginVertical: 21,
+        marginVertical: 20,
     },
-
     line: {
         flex: 1,
         height: 1,
         backgroundColor: COLORS.border,
     },
-
-    or: {
+    orText: {
         color: COLORS.muted,
-        fontSize: 9,
+        fontSize: 11,
         fontWeight: "700",
-        letterSpacing: 1,
+        letterSpacing: 0.8,
     },
 
-    googleButton: {
+    // INPUTS
+    label: {
+        color: COLORS.dark,
+        fontSize: 12,
+        fontWeight: "700",
+        marginBottom: 7,
+    },
+    passwordLabelRow: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginTop: 14,
+    },
+    forgotText: {
+        color: COLORS.teal,
+        fontSize: 12,
+        fontWeight: "700",
+        marginBottom: 7,
+    },
+    inputBox: {
+        height: 48,
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: COLORS.surface,
+        borderWidth: 1.5,
+        borderColor: COLORS.border,
+        borderRadius: 12,
+        paddingHorizontal: 14,
+        gap: 10,
+    },
+    inputFocused: {
+        borderColor: COLORS.teal,
+        backgroundColor: COLORS.white,
+    },
+    inputError: {
+        borderColor: COLORS.accent,
+    },
+    input: {
+        flex: 1,
+        minWidth: 0,
+        color: COLORS.dark,
+        fontSize: 14,
+        ...Platform.select({
+            web: { outlineStyle: "none" },
+        }),
+    },
+    errorText: {
+        color: COLORS.accent,
+        fontSize: 11,
+        fontWeight: "600",
+        marginTop: 5,
+    },
+
+    // PRIMARY CTA
+    loginButton: {
+        height: 50,
+        backgroundColor: COLORS.accent,
+        borderRadius: 12,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
-        gap: 11,
-        backgroundColor: COLORS.white,
-        borderWidth: 1,
-        borderColor: COLORS.border,
-        borderRadius: 10,
+        gap: 8,
+        marginTop: 22,
+    },
+    loginText: {
+        color: COLORS.white,
+        fontSize: 15,
+        fontWeight: "800",
+    },
+    disabled: {
+        opacity: 0.6,
     },
 
-    googleText: {
-        color: COLORS.charcoal,
-        fontSize: 13,
-        fontWeight: "600",
-    },
-
-    signup: {
+    // SIGNUP & FOOTER
+    signupRow: {
         flexDirection: "row",
         justifyContent: "center",
         alignItems: "center",
         flexWrap: "wrap",
         gap: 5,
-        marginTop: 23,
+        marginTop: 22,
     },
-
     signupText: {
         color: COLORS.muted,
-        fontSize: 12,
+        fontSize: 13,
     },
-
     signupLink: {
-        color: COLORS.teal,
-        fontSize: 12,
+        color: COLORS.dark,
+        fontSize: 13,
         fontWeight: "800",
+        textDecorationLine: "underline",
     },
-
     footer: {
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
-        gap: 7,
+        gap: 6,
         borderTopWidth: 1,
-        borderTopColor: "#F0ECE5",
-        marginTop: 23,
+        borderTopColor: COLORS.cream,
+        marginTop: 24,
         paddingTop: 16,
     },
-
     footerText: {
         color: COLORS.muted,
-        fontSize: 10,
+        fontSize: 11,
+        fontWeight: "500",
     },
 
-    message: {
+    // RIGHT SHOWCASE PANEL (DESKTOP)
+    showcasePanel: {
+        flex: 0.95,
+        backgroundColor: COLORS.dark,
+        padding: 44,
+        justifyContent: "center",
+        borderLeftWidth: 4,
+        borderLeftColor: COLORS.teal,
+    },
+    showcaseContent: {
+        gap: 18,
+    },
+    showcaseBadge: {
         flexDirection: "row",
         alignItems: "center",
-        padding: 10,
-        borderRadius: 9,
+        alignSelf: "flex-start",
         gap: 8,
-        marginBottom: 8,
+        backgroundColor: "rgba(118, 171, 174, 0.16)",
+        borderWidth: 1,
+        borderColor: "rgba(118, 171, 174, 0.35)",
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 999,
     },
-
-    messageText: {
-        flex: 1,
-        fontSize: 11,
-        color: COLORS.charcoal,
-        lineHeight: 16,
+    liveDot: {
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        backgroundColor: COLORS.accent,
     },
-
-    success: {
-        backgroundColor: COLORS.paleTeal,
+    showcaseBadgeText: {
+        color: COLORS.cream,
+        fontSize: 10,
+        fontWeight: "800",
+        letterSpacing: 1.2,
     },
-
-    error: {
-        backgroundColor: COLORS.paleCoral,
+    showcaseHeading: {
+        color: COLORS.white,
+        fontSize: 32,
+        fontWeight: "800",
+        lineHeight: 40,
+        letterSpacing: -0.8,
     },
-
-    warning: {
-        backgroundColor: "#F5ECDD",
+    showcaseSub: {
+        color: "#C5CED6",
+        fontSize: 14,
+        lineHeight: 22,
+    },
+    featureList: {
+        marginTop: 10,
+        gap: 14,
+    },
+    featureItem: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 14,
+        backgroundColor: "rgba(255, 255, 255, 0.05)",
+        borderWidth: 1,
+        borderColor: "rgba(255, 255, 255, 0.08)",
+        padding: 14,
+        borderRadius: 14,
+    },
+    featureIconWrap: {
+        width: 38,
+        height: 38,
+        borderRadius: 10,
+        backgroundColor: "rgba(118, 171, 174, 0.15)",
+        justifyContent: "center",
+        alignItems: "center",
+    },
+    featureTitle: {
+        color: COLORS.white,
+        fontSize: 14,
+        fontWeight: "700",
+    },
+    featureDesc: {
+        color: "#A8B3BD",
+        fontSize: 12,
+        marginTop: 2,
     },
 });
