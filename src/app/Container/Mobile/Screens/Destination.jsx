@@ -145,7 +145,7 @@ const Destination = () => {
         };
 
         router.push({
-            pathname: "/Container/Mobile/Screens/Test",
+            pathname: "/Container/Mobile/Screens/RouteTrackingScreen",
             params: routeParams,
         });
 

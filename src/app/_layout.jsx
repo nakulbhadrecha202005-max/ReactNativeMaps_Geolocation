@@ -271,6 +271,12 @@ export default function Layout() {
             activeIcon="navigate"
           />
           <NavLink
+            label="Live Map"
+            path="/Container/Mobile/Screens/Test2"
+            icon="navigate-outline"
+            activeIcon="navigate"
+          />
+          <NavLink
             label="Members"
             path="/Container/Family_Head_Manage_Members"
             icon="people-outline"
