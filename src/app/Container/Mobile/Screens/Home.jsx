@@ -245,10 +245,17 @@ const Home = ({ onChooseLocation }) => {
         const boundsPoints = [];
 
         // Pickup Marker
-        L.marker([${pickupCords.latitude}, ${pickupCords.longitude}])
-            .addTo(map)
-            .bindPopup('Pickup Location');
-        boundsPoints.push([${pickupCords.latitude}, ${pickupCords.longitude}]);
+        // Pickup Marker (show only when live location is OFF)
+${!currentLocation
+            ? `
+    L.marker([${pickupCords.latitude}, ${pickupCords.longitude}])
+        .addTo(map)
+        .bindPopup('Pickup Location');
+
+    boundsPoints.push([${pickupCords.latitude}, ${pickupCords.longitude}]);
+    `
+            : ""
+        }
 
         // Drop Marker
         L.marker([${droplocationCords.latitude}, ${droplocationCords.longitude}])

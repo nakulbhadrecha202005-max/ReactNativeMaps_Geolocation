@@ -13,9 +13,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { auth, db } from "../../context/firebase";
 
-function getTodayDateKey() {
-    const date = new Date();
-
+export function getDateKey(date = new Date()) {
     const year = date.getFullYear();
     const month = String(date.getMonth() + 1).padStart(2, "0");
     const day = String(date.getDate()).padStart(2, "0");
@@ -41,17 +39,16 @@ function getDistance(point1, point2) {
         Math.cos(lat2) *
         Math.sin(differenceLng / 2) ** 2;
 
-    return (
-        earthRadius *
-        2 *
-        Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-    );
+    return earthRadius * 2 *
+        Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-export default function useLocationHistory(location) {
+export default function useLocationHistory(
+    location,
+    selectedDateKey = getDateKey()
+) {
     const [userId, setUserId] = useState(null);
     const [userName, setUserName] = useState("");
-    const [dateKey, setDateKey] = useState(getTodayDateKey());
 
     const [coordinates, setCoordinates] = useState([]);
     const [historyLoading, setHistoryLoading] = useState(true);
@@ -61,41 +58,29 @@ export default function useLocationHistory(location) {
     const lastSavedLocation = useRef(null);
     const savingLocation = useRef(false);
 
-    // Get authenticated user
+    const todayKey = getDateKey();
+    const isToday = selectedDateKey === todayKey;
+
+    // Authentication
     useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, (user) => {
-            if (user) {
-                setUserId(user.uid);
-                setUserName(
-                    user.displayName ||
-                    user.email?.split("@")[0] ||
-                    "User"
-                );
-            } else {
-                setUserId(null);
-                setUserName("");
-            }
+            setUserId(user?.uid || null);
+
+            setUserName(
+                user?.displayName ||
+                user?.email?.split("@")[0] ||
+                "User"
+            );
         });
 
         return unsubscribe;
     }, []);
 
-    // Update the date key when a new day begins and GPS updates
-    useEffect(() => {
-        const today = getTodayDateKey();
-
-        if (today !== dateKey) {
-            setDateKey(today);
-        }
-    }, [location, dateKey]);
-
-    // Load today's saved history from Firestore
+    // Load selected day's history
     useEffect(() => {
         if (!userId) {
             setCoordinates([]);
             setHistoryLoading(false);
-            historyReady.current = false;
-            lastSavedLocation.current = null;
             return;
         }
 
@@ -111,7 +96,7 @@ export default function useLocationHistory(location) {
             "tracking_history",
             userId,
             "days",
-            dateKey
+            selectedDateKey
         );
 
         const pointsRef = collection(dayRef, "points");
@@ -142,9 +127,7 @@ export default function useLocationHistory(location) {
 
                 if (firstSnapshot) {
                     const lastPoint =
-                        savedPoints.length > 0
-                            ? savedPoints[savedPoints.length - 1]
-                            : null;
+                        savedPoints[savedPoints.length - 1];
 
                     lastSavedLocation.current = lastPoint
                         ? {
@@ -167,39 +150,21 @@ export default function useLocationHistory(location) {
             }
         );
 
-        // Create or update daily metadata without overwriting startedAt
-        setDoc(
-            dayRef,
-            {
-                userId,
-                userName,
-                dateKey,
-                lastUpdatedAt: serverTimestamp(),
-            },
-            { merge: true }
-        ).catch((error) => {
-            console.log("Daily document error:", error);
-            setHistoryError(error.message);
-        });
-
         return () => {
             unsubscribe();
             historyReady.current = false;
         };
-    }, [userId, userName, dateKey]);
+    }, [userId, selectedDateKey]);
 
-    // Save new GPS points into today's history
+    // Save GPS locations only for today
     useEffect(() => {
         if (
             !location ||
             !userId ||
-            historyLoading ||
-            !historyReady.current
+            !isToday ||
+            !historyReady.current ||
+            savingLocation.current
         ) {
-            return;
-        }
-
-        if (savingLocation.current) {
             return;
         }
 
@@ -210,13 +175,10 @@ export default function useLocationHistory(location) {
 
         const previousPoint = lastSavedLocation.current;
 
-        // Do not save another point if the movement is less than 5 metres
         if (previousPoint) {
             const distance = getDistance(previousPoint, newPoint);
 
-            if (distance < 5) {
-                return;
-            }
+            if (distance < 5) return;
         }
 
         const savePoint = async () => {
@@ -231,7 +193,7 @@ export default function useLocationHistory(location) {
                     "tracking_history",
                     userId,
                     "days",
-                    dateKey
+                    selectedDateKey
                 );
 
                 const pointsRef = collection(dayRef, "points");
@@ -248,7 +210,7 @@ export default function useLocationHistory(location) {
                     {
                         userId,
                         userName,
-                        dateKey,
+                        dateKey: selectedDateKey,
                         lastLocation: newPoint,
                         lastUpdatedAt: serverTimestamp(),
                     },
@@ -265,13 +227,20 @@ export default function useLocationHistory(location) {
         };
 
         savePoint();
-    }, [location, userId, userName, dateKey, historyLoading]);
+    }, [
+        location,
+        userId,
+        userName,
+        selectedDateKey,
+        isToday,
+    ]);
 
     return {
         coordinates,
         historyLoading,
         historyError,
         userId,
-        dateKey,
+        dateKey: selectedDateKey,
+        isToday,
     };
 }

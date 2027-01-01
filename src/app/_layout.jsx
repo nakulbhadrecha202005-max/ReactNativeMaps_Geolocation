@@ -1,9 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Slot, Stack, usePathname, useRouter } from "expo-router";
 import { onAuthStateChanged } from "firebase/auth";
+
 import { useEffect, useRef, useState } from "react";
 import {
   Alert,
+  Platform,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -12,12 +14,24 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import FlashMessage from "react-native-flash-message";
+// import FlashMessage from "react-native-flash-message";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { auth } from "./context/firebase";
 import { logoutUser } from "./context/logout";
 
+
+import * as Notifications from "expo-notifications"
+import "../global.css";
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false
+  }),
+});
 export default function Layout() {
+
   const router = useRouter();
   const pathname = usePathname();
   const { width } = useWindowDimensions();
@@ -26,18 +40,112 @@ export default function Layout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const desktopScrollRef = useRef(null);
 
+
+  //notification
+  useEffect(() => {
+    const setupNotifications = async () => {
+      if (Platform.OS === "web") {
+        if (!("Notification" in window)) {
+          console.log("Browser notifications are not supported");
+          return;
+        }
+
+        const permission = await Notification.requestPermission();
+        console.log("Web notification permission:", permission);
+        return;
+      }
+
+      const { status } = await Notifications.requestPermissionsAsync();
+      // Alert.alert("Notification permission:", status);
+      if (!status) {
+        Alert.alert("Notification permission:", status);
+        return;
+      }
+    };
+
+    setupNotifications();
+  }, []);
+
+  const requestNotificationPermission = async () => {
+    try {
+      if (Platform.OS === "web") {
+        if (!("Notification" in window)) {
+          alert("Browser notifications are not supported.");
+          return;
+        }
+
+        const permission = await Notification.requestPermission();
+
+        if (permission === "granted") {
+          alert("Notifications enabled successfully!");
+        } else {
+          alert("Notification permission denied.");
+        }
+
+        return;
+      }
+
+      const { status } = await Notifications.requestPermissionsAsync();
+
+      if (status === "granted") {
+        Alert.alert("Success", "Notifications enabled successfully!");
+      } else {
+        Alert.alert("Permission Denied", "Please enable notifications in settings.");
+      }
+    } catch (error) {
+      console.log("Notification permission error:", error);
+    }
+  };
+
+  const triggerNotification = async () => {
+    // WEB
+    if (Platform.OS === "web") {
+      if (!("Notification" in window)) {
+        alert("Browser notifications are not supported.");
+        return;
+      }
+
+      let permission = Notification.permission;
+
+      if (permission === "default") {
+        permission = await Notification.requestPermission();
+      }
+
+      if (permission !== "granted") {
+        alert("Please allow browser notifications.");
+        return;
+      }
+
+      new Notification("Jai Durga Mata", {
+        body: "Jai Kankai Mata",
+        icon: "/favicon.ico",
+      });
+
+      return;
+    }
+
+    const { status } = await Notifications.getPermissionsAsync();
+
+    if (status !== "granted") {
+      Alert.alert("Permission denied");
+      return;
+    }
+
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: "Jai Durga Mata",
+        body: "Jai Kankai Mata",
+        sound: "default",
+      },
+      trigger: null,
+    });
+  };
+
   useEffect(() => {
     setMounted(true);
   }, []);
 
   const [sessionUser, setSessionUser] = useState(null);
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setSessionUser(user || null);
-    });
-    return unsubscribe;
-  }, []);
 
   const userName =
     sessionUser?.displayName || sessionUser?.email?.split("@")[0] || "User";
@@ -271,8 +379,8 @@ export default function Layout() {
             activeIcon="navigate"
           />
           <NavLink
-            label="Live Map"
-            path="/Container/Mobile/Screens/Test2"
+            label="Location History"
+            path="/Container/Mobile/Screens/RouteTrackingScreen"
             icon="navigate-outline"
             activeIcon="navigate"
           />
@@ -288,6 +396,13 @@ export default function Layout() {
             icon="enter-outline"
             activeIcon="enter"
           />
+          <TouchableOpacity onPress={requestNotificationPermission}>
+            <Text>Enable Toggle Notifications</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={triggerNotification}>
+            <Text>Test Notifications</Text>
+          </TouchableOpacity>
+
         </View>
       )}
 
@@ -613,7 +728,13 @@ export default function Layout() {
                 icon="enter-outline"
                 activeIcon="enter"
               />
+              <TouchableOpacity onPress={triggerNotification}>
+                <Text>Test Notifications</Text>
+              </TouchableOpacity>
 
+              <TouchableOpacity onPress={requestNotificationPermission}>
+                <Text>Enable Notifications</Text>
+              </TouchableOpacity>
               <View style={styles.menuDivider} />
 
               <View style={styles.mobileAuthRow}>
@@ -701,6 +822,12 @@ export default function Layout() {
                 activeIcon="navigate"
               />
               <BottomNavItem
+                label="Location History"
+                path="/Container/Mobile/Screens/RouteTrackingScreen"
+                icon="navigate-outline"
+                activeIcon="navigate"
+              />
+              <BottomNavItem
                 label="Members"
                 path="/Container/Family_Head_Manage_Members"
                 icon="people-outline"
@@ -710,7 +837,7 @@ export default function Layout() {
           )}
         </>
       )}
-      <FlashMessage position="top" floating />
+
     </SafeAreaView>
   );
 }
@@ -926,13 +1053,14 @@ function getStyles(colors, isDesktop, isTablet, isMobile) {
       backgroundColor: colors.light,
       borderBottomWidth: 1,
       borderBottomColor: colors.border,
+
       zIndex: 15,
-      maxHeight: "75%",
+      maxHeight: "60%",
     },
     mobileMenuContent: {
       paddingHorizontal: horizontalPadding,
-      paddingTop: 16,
-      paddingBottom: 20,
+      paddingTop: 26,
+      paddingBottom: 0,
     },
     menuSectionLabel: {
       color: colors.muted,

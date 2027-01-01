@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "273916278125",
+    "project_id": "neverforgot-23e55",
+    "storage_bucket": "neverforgot-23e55.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:273916278125:android:d779e8ea21fbb12c169664",
+        "android_client_info": {
+          "package_name": "com.nakulbhadrecha.geomap"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "273916278125-r4h3gjgsdlv4bd89gnbabnaa4sphdu01.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCA-VW5TbbV8yxviRE5OR7zcxND2iqkZ-A"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "273916278125-r4h3gjgsdlv4bd89gnbabnaa4sphdu01.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
